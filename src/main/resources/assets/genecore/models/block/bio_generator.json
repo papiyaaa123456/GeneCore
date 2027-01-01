@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/bio_generator_front",
+    "east": "genecore:block/bio_generator_side",
+    "south": "genecore:block/bio_generator_side",
+    "west": "genecore:block/bio_generator_side",
+    "up": "genecore:block/bio_generator_top",
+    "down": "genecore:block/bio_generator_side",
+    "particle": "genecore:block/bio_generator_side"
+  }
+}

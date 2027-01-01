@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "genecore:luminous_chicken_sample"
+    },
+    {
+      "item": "genecore:culture_medium"
+    },
+    {
+      "item": "minecraft:egg"
+    }
+  ],
+  "result": {
+    "id": "genecore:embryo",
+    "count": 1,
+    "components": {
+      "genecore:species": "genecore:luminous_chicken"
+    }
+  }
+}

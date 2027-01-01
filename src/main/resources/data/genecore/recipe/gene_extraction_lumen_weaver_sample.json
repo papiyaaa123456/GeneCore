@@ -1,0 +1,112 @@
+{
+  "type": "genecore:gene_extraction",
+  "input": {
+    "item": "genecore:lumen_weaver_sample"
+  },
+  "outputs": [
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "climbing_claws",
+            "count": 1,
+            "source_species": "genecore:lumen_weaver",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 1.0
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "translucent_skin",
+            "count": 1,
+            "source_species": "genecore:lumen_weaver",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "nocturnal_vision",
+            "count": 1,
+            "source_species": "genecore:lumen_weaver",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "silk_spinneret",
+            "count": 1,
+            "source_species": "genecore:lumen_weaver",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "sonar_sac",
+            "count": 1,
+            "source_species": "genecore:lumen_weaver",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "venom_fang",
+            "count": 1,
+            "source_species": "genecore:lumen_weaver",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    }
+  ],
+  "energy": 12000,
+  "time": 200
+}

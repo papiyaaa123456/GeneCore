@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "genecore:thorn_cow_sample"
+    },
+    {
+      "item": "genecore:culture_medium"
+    },
+    {
+      "item": "minecraft:egg"
+    }
+  ],
+  "result": {
+    "id": "genecore:embryo",
+    "count": 1,
+    "components": {
+      "genecore:species": "genecore:thorn_cow"
+    }
+  }
+}

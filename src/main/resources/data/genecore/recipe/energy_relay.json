@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {"item": "minecraft:copper_ingot"},
+    {"item": "minecraft:redstone_block"},
+    {"item": "minecraft:iron_ingot"}
+  ],
+  "result": {"id": "genecore:energy_relay", "count": 1}
+}

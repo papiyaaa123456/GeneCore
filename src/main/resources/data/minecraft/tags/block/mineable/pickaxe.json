@@ -1,0 +1,20 @@
+{
+  "replace": false,
+  "values": [
+    "genecore:gene_extractor",
+    "genecore:pcr_cycler",
+    "genecore:reverse_transcription_machine",
+    "genecore:electrophoresis_unit",
+    "genecore:gene_scanner",
+    "genecore:embryo_culture_chamber",
+    "genecore:bio_generator",
+    "genecore:battery",
+    "genecore:automation_controller",
+    "genecore:bio_production_chamber",
+    "genecore:mutagen_chamber",
+    "genecore:mating_chamber",
+    "genecore:cell_culture_chamber",
+    "genecore:dna_transcriber",
+    "genecore:protein_synthesizer"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/mutagen_chamber_front_active",
+    "east": "genecore:block/mutagen_chamber_side",
+    "south": "genecore:block/mutagen_chamber_side",
+    "west": "genecore:block/mutagen_chamber_side",
+    "up": "genecore:block/mutagen_chamber_top",
+    "down": "genecore:block/mutagen_chamber_side",
+    "particle": "genecore:block/mutagen_chamber_side"
+  }
+}

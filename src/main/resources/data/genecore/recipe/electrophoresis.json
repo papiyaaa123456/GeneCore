@@ -1,0 +1,11 @@
+{
+  "type": "genecore:electrophoresis",
+  "fragment": {
+    "item": "genecore:dna_sample_tube"
+  },
+  "buffer": {
+    "item": "genecore:buffer"
+  },
+  "energy": 8000,
+  "time": 200
+}

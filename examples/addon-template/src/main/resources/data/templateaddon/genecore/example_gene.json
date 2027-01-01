@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "type": "gene",
+  "id": "templateaddon:json_example_gene",
+  "category": "metabolic",
+  "source_species": "templateaddon:example_species",
+  "band_size": 48,
+  "band_color": 8136448,
+  "effects": [
+    {
+      "kind": "ABILITY",
+      "target": "template_json_ability",
+      "amount": 1.0,
+      "note": "registered from JSON"
+    }
+  ],
+  "appearance_traits": [
+    "template_trait"
+  ]
+}

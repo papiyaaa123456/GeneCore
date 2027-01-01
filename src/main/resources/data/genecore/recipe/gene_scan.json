@@ -1,0 +1,6 @@
+{
+  "type": "genecore:gene_scan",
+  "input": {"item":"genecore:biological_extract"},
+  "energy": 6000,
+  "time": 120
+}

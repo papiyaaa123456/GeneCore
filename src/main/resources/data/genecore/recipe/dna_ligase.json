@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {"item":"genecore:protein_sample_tube"},
+    {"item":"minecraft:slime_ball"}
+  ],
+  "result": {"id": "genecore:dna_ligase", "count": 2}
+}

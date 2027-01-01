@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "minecraft:iron_block"
+    },
+    {
+      "item": "minecraft:redstone_block"
+    },
+    {
+      "item": "minecraft:glass"
+    },
+    {
+      "item": "minecraft:glass"
+    },
+    {
+      "item": "genecore:culture_medium"
+    },
+    {
+      "item": "genecore:culture_medium"
+    },
+    {
+      "item": "genecore:dna_ligase"
+    }
+  ],
+  "result": {
+    "id": "genecore:embryo_culture_chamber",
+    "count": 1
+  }
+}

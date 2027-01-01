@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/battery_front",
+    "east": "genecore:block/battery_side",
+    "south": "genecore:block/battery_side",
+    "west": "genecore:block/battery_side",
+    "up": "genecore:block/battery_top",
+    "down": "genecore:block/battery_side",
+    "particle": "genecore:block/battery_side"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "genecore:crystalback_borer_sample"
+    },
+    {
+      "item": "genecore:culture_medium"
+    },
+    {
+      "item": "minecraft:egg"
+    }
+  ],
+  "result": {
+    "id": "genecore:embryo",
+    "count": 1,
+    "components": {
+      "genecore:species": "genecore:crystalback_borer"
+    }
+  }
+}

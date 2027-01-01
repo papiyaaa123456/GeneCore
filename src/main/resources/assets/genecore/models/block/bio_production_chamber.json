@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/bio_production_chamber_front",
+    "east": "genecore:block/bio_production_chamber_side",
+    "south": "genecore:block/bio_production_chamber_side",
+    "west": "genecore:block/bio_production_chamber_side",
+    "up": "genecore:block/bio_production_chamber_top",
+    "down": "genecore:block/bio_production_chamber_side",
+    "particle": "genecore:block/bio_production_chamber_side"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/protein_synthesizer_front_active",
+    "east": "genecore:block/protein_synthesizer_side",
+    "south": "genecore:block/protein_synthesizer_side",
+    "west": "genecore:block/protein_synthesizer_side",
+    "up": "genecore:block/protein_synthesizer_top",
+    "down": "genecore:block/protein_synthesizer_side",
+    "particle": "genecore:block/protein_synthesizer_side"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/mating_chamber_front_active",
+    "east": "genecore:block/mating_chamber_side",
+    "south": "genecore:block/mating_chamber_side",
+    "west": "genecore:block/mating_chamber_side",
+    "up": "genecore:block/mating_chamber_top",
+    "down": "genecore:block/mating_chamber_side",
+    "particle": "genecore:block/mating_chamber_side"
+  }
+}

@@ -1,0 +1,129 @@
+{
+  "type": "genecore:gene_extraction",
+  "input": {
+    "item": "genecore:crystalback_borer_sample"
+  },
+  "outputs": [
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "hollow_bones",
+            "count": 1,
+            "source_species": "genecore:crystalback_borer",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 1.0
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "magnetic_sense",
+            "count": 1,
+            "source_species": "genecore:crystalback_borer",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "emergency_molt",
+            "count": 1,
+            "source_species": "genecore:crystalback_borer",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "bone_mineralization",
+            "count": 1,
+            "source_species": "genecore:crystalback_borer",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "mineral_bioaccumulation",
+            "count": 1,
+            "source_species": "genecore:crystalback_borer",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "tail_club",
+            "count": 1,
+            "source_species": "genecore:crystalback_borer",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "impact_cushion",
+            "count": 1,
+            "source_species": "genecore:crystalback_borer",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    }
+  ],
+  "energy": 12000,
+  "time": 200
+}

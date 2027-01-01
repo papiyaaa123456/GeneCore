@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "minecraft:glass"
+    },
+    {
+      "item": "genecore:protein_sample_tube"
+    },
+    {
+      "item": "minecraft:iron_ingot"
+    },
+    {
+      "item": "genecore:culture_medium"
+    }
+  ],
+  "result": {
+    "id": "genecore:bio_container",
+    "count": 1
+  }
+}

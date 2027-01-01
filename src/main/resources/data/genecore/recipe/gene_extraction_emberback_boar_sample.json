@@ -1,0 +1,112 @@
+{
+  "type": "genecore:gene_extraction",
+  "input": {
+    "item": "genecore:emberback_boar_sample"
+  },
+  "outputs": [
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "heat_tolerance",
+            "count": 1,
+            "source_species": "genecore:emberback_boar",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 1.0
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "pheromone_call",
+            "count": 1,
+            "source_species": "genecore:emberback_boar",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "adrenal_gland",
+            "count": 1,
+            "source_species": "genecore:emberback_boar",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "biomass_hyperplasia",
+            "count": 1,
+            "source_species": "genecore:emberback_boar",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "acid_gland",
+            "count": 1,
+            "source_species": "genecore:emberback_boar",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "sulfur_gland",
+            "count": 1,
+            "source_species": "genecore:emberback_boar",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    }
+  ],
+  "energy": 12000,
+  "time": 200
+}

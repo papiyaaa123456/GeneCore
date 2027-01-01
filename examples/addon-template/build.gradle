@@ -1,0 +1,30 @@
+// Reference build.gradle for a standalone third-party GeneCore addon (not used by the host build).
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.152'
+}
+
+version = '1.0.0'
+group = 'com.example.templateaddon'
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
+neoForge {
+    version = '21.1.269'
+}
+
+dependencies {
+    // Option A: GeneCore host installed into local Maven (publishToMavenLocal from host project).
+    compileOnly 'com.genecore:genecore:1.0.0'
+    // Option B: point to the host build directory during local development:
+    // compileOnly files('../GeneCore/build/libs/genecore-1.0.0.jar')
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}

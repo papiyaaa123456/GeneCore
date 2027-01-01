@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/gene_extractor_front_active",
+    "east": "genecore:block/gene_extractor_side",
+    "south": "genecore:block/gene_extractor_side",
+    "west": "genecore:block/gene_extractor_side",
+    "up": "genecore:block/gene_extractor_top",
+    "down": "genecore:block/gene_extractor_side",
+    "particle": "genecore:block/gene_extractor_side"
+  }
+}

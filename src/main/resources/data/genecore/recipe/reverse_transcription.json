@@ -1,0 +1,8 @@
+{
+  "type": "genecore:reverse_transcription",
+  "rna": {"item":"genecore:rna_sample_tube"},
+  "enzyme": {"item":"genecore:reverse_transcriptase"},
+  "buffer": {"item":"genecore:buffer"},
+  "energy": 8000,
+  "time": 160
+}

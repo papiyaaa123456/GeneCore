@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {"item":"genecore:protein_sample_tube"},
+    {"item":"minecraft:amethyst_shard"},
+    {"item":"minecraft:glass_bottle"}
+  ],
+  "result": {"id": "genecore:reverse_transcriptase", "count": 1}
+}

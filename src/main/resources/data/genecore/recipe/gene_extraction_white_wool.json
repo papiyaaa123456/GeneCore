@@ -1,0 +1,44 @@
+{
+  "type": "genecore:gene_extraction",
+  "input": {
+    "item": "minecraft:white_wool"
+  },
+  "outputs": [
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "sheep_wool",
+            "count": 1,
+            "source_species": "minecraft:sheep",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.8
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "spike",
+            "count": 1,
+            "source_species": "minecraft:sheep",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    }
+  ],
+  "energy": 12000,
+  "time": 200
+}

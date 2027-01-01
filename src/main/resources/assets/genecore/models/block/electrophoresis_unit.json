@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/electrophoresis_unit_front",
+    "east": "genecore:block/electrophoresis_unit_side",
+    "south": "genecore:block/electrophoresis_unit_side",
+    "west": "genecore:block/electrophoresis_unit_side",
+    "up": "genecore:block/electrophoresis_unit_top",
+    "down": "genecore:block/electrophoresis_unit_side",
+    "particle": "genecore:block/electrophoresis_unit_side"
+  }
+}

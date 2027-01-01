@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {"item": "genecore:automation_blueprint"},
+    {"item": "genecore:routing_chip"},
+    {"item": "genecore:item_filter_module"},
+    {"item": "genecore:energy_relay"},
+    {"item": "minecraft:iron_block"}
+  ],
+  "result": {"id": "genecore:automation_controller", "count": 1}
+}

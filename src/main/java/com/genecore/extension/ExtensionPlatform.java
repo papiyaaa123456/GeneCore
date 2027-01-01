@@ -1,0 +1,606 @@
+package com.genecore.extension;
+
+import com.genecore.api.AddonDescriptor;
+import com.genecore.api.AddonInfo;
+import com.genecore.api.BehaviorSpec;
+import com.genecore.api.ConfigEntryView;
+import com.genecore.api.ConfigQuery;
+import com.genecore.api.ConfigSchemaSpec;
+import com.genecore.api.ContentOrigin;
+import com.genecore.api.ContentQuery;
+import com.genecore.api.DataService;
+import com.genecore.api.Diagnostic;
+import com.genecore.api.ExtensionDataType;
+import com.genecore.api.GeneCategorySpec;
+import com.genecore.api.GeneEffectContribution;
+import com.genecore.api.GeneSpec;
+import com.genecore.api.GeneCoreAddon;
+import com.genecore.api.GeneCoreApi;
+import com.genecore.api.GuideChapterSpec;
+import com.genecore.api.InheritanceRuleSpec;
+import com.genecore.api.MachineSpec;
+import com.genecore.api.OrganSpec;
+import com.genecore.api.ProcessingRecipeSpec;
+import com.genecore.api.ScriptExtensionSpec;
+import com.genecore.api.SpeciesSpec;
+import com.genecore.api.ValidationResult;
+import com.genecore.api.WorldgenSpec;
+import com.genecore.extension.AddonSession;
+import com.genecore.extension.ConfigRegistry;
+import com.genecore.extension.ContentIndex;
+import com.genecore.extension.DataTypeRuntime;
+import com.genecore.extension.DependencyResolver;
+import com.genecore.extension.ExtensionDiagnostics;
+import com.genecore.extension.ExtensionRegistries;
+import com.genecore.extension.Sourced;
+import com.genecore.foundation.core.GeneCategory;
+import com.genecore.foundation.core.GeneEffect;
+import com.genecore.foundation.core.ProductionCapability;
+import com.genecore.foundation.gene.GeneDefinition;
+import com.genecore.foundation.gene.GeneMetadata;
+import com.genecore.foundation.gene.GeneRegistry;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+public final class ExtensionPlatform {
+    public static final String CORE_NAMESPACE = "genecore";
+    private static final Set<String> CORE_SPECIES = Set.of("minecraft:chicken", "minecraft:cow", "minecraft:sheep");
+    private static final Set<String> RESERVED_NAMESPACES = Set.of("genecore", "minecraft", "neoforge", "forge");
+    private static final Set<String> CORE_CATEGORIES = Set.of("physical", "production", "behavior", "metabolic", "mutation");
+    private static final Set<String> EFFECT_KINDS = Set.of("ABILITY", "ATTRIBUTE", "MOB_EFFECT", "METABOLISM");
+    private static final ExtensionPlatform INSTANCE = new ExtensionPlatform();
+    private final ExtensionDiagnostics diagnostics = new ExtensionDiagnostics();
+    private final ExtensionRegistries registries = new ExtensionRegistries();
+    private final ConfigRegistry configRegistry = new ConfigRegistry();
+    private final DataTypeRuntime dataRuntime = new DataTypeRuntime();
+    private final ContentIndex contentIndex = new ContentIndex(this);
+    private final Map<String, DependencyResolver.Node> pending = new LinkedHashMap<String, DependencyResolver.Node>();
+    private final Map<String, AddonSession> sessions = new LinkedHashMap<String, AddonSession>();
+    private final Map<String, AddonInfo> addonInfos = new LinkedHashMap<String, AddonInfo>();
+    private final Map<String, Integer> loadOrder = new LinkedHashMap<String, Integer>();
+    private boolean frozen;
+    private boolean coreBootstrapped;
+
+    private ExtensionPlatform() {
+    }
+
+    public static ExtensionPlatform getInstance() {
+        return INSTANCE;
+    }
+
+    public static boolean isNamespacedId(String id) {
+        if (id == null) {
+            return false;
+        }
+        String trimmed = id.trim();
+        int idx = trimmed.indexOf(58);
+        if (idx <= 0 || idx >= trimmed.length() - 1) {
+            return false;
+        }
+        String ns = trimmed.substring(0, idx);
+        String path = trimmed.substring(idx + 1);
+        return ns.matches("[a-z0-9_.-]+") && path.matches("[a-z0-9_./-]+");
+    }
+
+    public static boolean isValidAddonId(String id) {
+        if (id == null || !id.matches("[a-z][a-z0-9_]{1,31}")) {
+            return false;
+        }
+        return !RESERVED_NAMESPACES.contains(id);
+    }
+
+    public static boolean isValidGeneEffectKind(String kind) {
+        return kind != null && EFFECT_KINDS.contains(kind.trim().toUpperCase(Locale.ROOT));
+    }
+
+    public static boolean isSpeciesSupported(String speciesId) {
+        if (speciesId == null || speciesId.isBlank()) {
+            return false;
+        }
+        return CORE_SPECIES.contains(speciesId.trim()) || ExtensionPlatform.INSTANCE.registries.hasSpecies(speciesId.trim());
+    }
+
+    public ExtensionDiagnostics diagnosticLog() {
+        return this.diagnostics;
+    }
+
+    public List<Diagnostic> diagnostics() {
+        return this.diagnostics.all();
+    }
+
+    public ExtensionRegistries registries() {
+        return this.registries;
+    }
+
+    public ConfigRegistry configRegistry() {
+        return this.configRegistry;
+    }
+
+    public DataTypeRuntime dataRuntime() {
+        return this.dataRuntime;
+    }
+
+    public ContentQuery content() {
+        return this.contentIndex;
+    }
+
+    public ConfigQuery config() {
+        return this.configRegistry;
+    }
+
+    public DataService data() {
+        return this.dataRuntime;
+    }
+
+    public boolean isFrozen() {
+        return this.frozen;
+    }
+
+    public synchronized void bootstrapCore() {
+        if (this.coreBootstrapped) {
+            return;
+        }
+        ExtensionPlatform.ensureCoreGeneCatalogLoaded();
+        this.coreBootstrapped = true;
+        ArrayList<Diagnostic> sink = new ArrayList<Diagnostic>();
+        ContentOrigin core = ContentOrigin.coreOrigin();
+        ConfigSchemaSpec coreSchema = ConfigSchemaSpec.builder("genecore:core", 1).bool("genecore_system_enabled", true, "Core GeneCore genetic system switch; protected and cannot be disabled.", true).bool("additive_only", true, "Enforces the addon additive-only contract; protected and cannot be disabled.", true).integer("max_extension_gene_effects", 64, 1, 512, "Upper bound on extension effects attached to one gene.").build();
+        ConfigSchemaSpec energySchema = ConfigSchemaSpec.builder("genecore:energy", 1).decimal("global_energy_cost_multiplier", 1.0, 0.25, 4.0, "Global multiplier for machine FE costs.").decimal("global_machine_speed_multiplier", 1.0, 0.25, 4.0, "Global multiplier for machine processing speed.").build();
+        this.configRegistry.register(coreSchema, core, false, sink);
+        this.configRegistry.register(energySchema, core, false, sink);
+        for (Diagnostic diagnostic : sink) {
+            this.diagnostics.add(diagnostic);
+        }
+    }
+
+    private static void ensureCoreGeneCatalogLoaded() {
+        try {
+            Class.forName("com.genecore.genecore.GeneCatalog");
+            GeneRegistry.coreSnapshot();
+        }
+        catch (ClassNotFoundException classNotFoundException) {
+            // empty catch block
+        }
+    }
+
+    public synchronized boolean registerAddon(AddonDescriptor descriptor, GeneCoreAddon addon) {
+        this.bootstrapCore();
+        if (this.frozen) {
+            this.diagnostics.error("PLATFORM_FROZEN", descriptor == null ? "addon" : descriptor.id(), "cannot register an addon after the platform has frozen");
+            return false;
+        }
+        if (descriptor == null || addon == null) {
+            this.diagnostics.error("INVALID_ADDON", "addon", "descriptor and addon instance are required");
+            return false;
+        }
+        if (!ExtensionPlatform.isValidAddonId(descriptor.id())) {
+            this.diagnostics.error("INVALID_ADDON_ID", descriptor.id(), "invalid or reserved addon id: " + descriptor.id());
+            return false;
+        }
+        if (this.pending.containsKey(descriptor.id())) {
+            this.diagnostics.error("DUPLICATE_ADDON", descriptor.id(), "addon id already registered: " + descriptor.id());
+            return false;
+        }
+        this.pending.put(descriptor.id(), new DependencyResolver.Node(descriptor, addon));
+        return true;
+    }
+
+    public synchronized void freeze() {
+        if (this.frozen) {
+            return;
+        }
+        this.bootstrapCore();
+        DependencyResolver.Resolution resolution = DependencyResolver.resolve(this.pending, GeneCoreApi.API_VERSION);
+        for (List<Diagnostic> list : resolution.diagnostics().values()) {
+            for (Diagnostic diagnostic : list) {
+                this.diagnostics.add(diagnostic);
+            }
+        }
+        LinkedHashSet<String> rejected = new LinkedHashSet<String>(resolution.rejected());
+        for (String string : resolution.order()) {
+            DependencyResolver.Node node = this.pending.get(string);
+            AddonSession session = new AddonSession(this, node.descriptor());
+            boolean ok = true;
+            try {
+                node.addon().register(session);
+            }
+            catch (Throwable throwable) {
+                session.markHandlerError();
+                ok = false;
+                this.diagnostics.error("ADDON_REGISTER_EXCEPTION", string, throwable.getClass().getSimpleName() + ": " + throwable.getMessage());
+            }
+            session.close();
+            if (!ok || session.handlerError() || !this.diagnostics.forSource(string).isEmpty() && this.diagnostics.forSource(string).stream().anyMatch(Diagnostic::isError)) {
+                rejected.add(string);
+                continue;
+            }
+            this.sessions.put(string, session);
+        }
+        LinkedHashMap<String, AddonSession> linkedHashMap = new LinkedHashMap<String, AddonSession>();
+        for (String id : resolution.order()) {
+            if (!this.sessions.containsKey(id) || rejected.contains(id)) continue;
+            linkedHashMap.put(id, this.sessions.get(id));
+        }
+        boolean changed = true;
+        int guard = 0;
+        while (changed && guard++ < 16) {
+            changed = false;
+            for (String id : new ArrayList<String>(linkedHashMap.keySet())) {
+                AddonSession session = linkedHashMap.get(id);
+                if (this.validateSessionContent(session, linkedHashMap)) continue;
+                linkedHashMap.remove(id);
+                rejected.add(id);
+                changed = true;
+            }
+        }
+        ArrayList<AddonSession> loaded = new ArrayList<AddonSession>(linkedHashMap.values());
+        ArrayList<String> commitFailed = new ArrayList<String>();
+        for (AddonSession session : loaded) {
+            try {
+                session.geneCategories.values().forEach(v -> this.registries.putGeneCategory((GeneCategorySpec)v, session.origin(), null));
+                for (Map.Entry<String, GeneSpec> entry : session.genes.entrySet()) {
+                    GeneDefinition definition = ExtensionPlatform.toGeneDefinition(entry.getValue());
+                    if (!GeneRegistry.registerExternal(definition)) {
+                        this.diagnostics.error("GENE_CONFLICT", session.namespace(), "gene id conflicts with an existing definition: " + (String)entry.getKey());
+                        commitFailed.add(session.namespace());
+                    }
+                    this.registries.putGene((GeneSpec)entry.getValue(), session.origin(), null);
+                }
+            }
+            catch (RuntimeException runtimeException) {
+                this.diagnostics.error("GENE_COMMIT_EXCEPTION", session.namespace(), runtimeException.toString());
+                commitFailed.add(session.namespace());
+            }
+        }
+        for (AddonSession session : loaded) {
+            if (commitFailed.contains(session.namespace())) continue;
+            try {
+                ArrayList<GeneEffectContribution> arrayList = new ArrayList<GeneEffectContribution>(session.contributions.values());
+                arrayList.sort(Comparator.comparing(GeneEffectContribution::id));
+                for (GeneEffectContribution contribution : arrayList) {
+                    GeneEffect effect = GeneEffect.of(contribution.kind(), contribution.target(), contribution.amount(), contribution.note());
+                    if (!GeneRegistry.addEffectsAdditive(contribution.targetGeneId(), List.of(effect))) {
+                        this.diagnostics.error("GENE_EFFECT_TARGET_MISSING", session.namespace(), "contribution " + contribution.id() + " targets unknown gene " + contribution.targetGeneId());
+                        commitFailed.add(session.namespace());
+                    }
+                    this.registries.putContribution(contribution, session.origin(), null);
+                }
+            }
+            catch (RuntimeException runtimeException) {
+                this.diagnostics.error("EFFECT_COMMIT_EXCEPTION", session.namespace(), runtimeException.toString());
+                commitFailed.add(session.namespace());
+            }
+        }
+        for (AddonSession session : loaded) {
+            if (commitFailed.contains(session.namespace())) continue;
+            try {
+                session.species.values().forEach(v -> this.registries.putSpecies((SpeciesSpec)v, session.origin(), null));
+                session.organs.values().forEach(v -> this.registries.putOrgan((OrganSpec)v, session.origin(), null));
+                for (ExtensionDataType<?> dataType : session.dataTypes.values()) {
+                    if (!this.dataRuntime.register(dataType, session.origin(), null)) {
+                        this.diagnostics.error("DATA_TYPE_COMMIT_FAILED", session.namespace(), dataType.id());
+                        commitFailed.add(session.namespace());
+                    } else {
+                        this.registries.putDataType(dataType, session.origin(), null);
+                    }
+                }
+                session.behaviors.values().forEach(v -> this.registries.putBehavior((BehaviorSpec)v, session.origin(), null));
+                session.inheritanceRules.values().forEach(v -> this.registries.putInheritanceRule((InheritanceRuleSpec)v, session.origin(), null));
+                session.machines.values().forEach(v -> this.registries.putMachine((MachineSpec)v, session.origin(), null));
+                session.recipes.values().forEach(v -> this.registries.putRecipe((ProcessingRecipeSpec)v, session.origin(), null));
+                session.guideChapters.values().forEach(v -> this.registries.putGuideChapter((GuideChapterSpec)v, session.origin(), null));
+                session.worldgen.values().forEach(v -> this.registries.putWorldgen((WorldgenSpec)v, session.origin(), null));
+                session.scripts.values().forEach(v -> this.registries.putScript((ScriptExtensionSpec)v, session.origin(), null));
+                session.tags.forEach((tag, ids) -> this.registries.putTag((String)tag, (Set<String>)ids, session.origin(), null));
+                for (ConfigSchemaSpec schema : session.configSchemas.values()) {
+                    if (this.configRegistry.register(schema, session.origin(), true, null)) continue;
+                    Diagnostic validation = this.diagnostics.forSource(session.namespace()).stream().filter(Diagnostic::isError).reduce((a, b) -> b).orElse(null);
+                    if (validation == null) {
+                        this.diagnostics.error("CONFIG_COMMIT_FAILED", session.namespace(), schema.schemaId());
+                    }
+                    commitFailed.add(session.namespace());
+                }
+            }
+            catch (RuntimeException runtimeException) {
+                this.diagnostics.error("COMMIT_EXCEPTION", session.namespace(), runtimeException.toString());
+                commitFailed.add(session.namespace());
+            }
+        }
+        for (String id : commitFailed) {
+            rejected.add(id);
+            linkedHashMap.remove(id);
+        }
+        int order = 0;
+        for (String string : resolution.order()) {
+            if (!linkedHashMap.containsKey(string)) continue;
+            this.loadOrder.put(string, order);
+            AddonSession session = (AddonSession)linkedHashMap.get(string);
+            session.commitOverrides(order);
+            order++;
+            DependencyResolver.Node node = this.pending.get(string);
+            try {
+                node.addon().ready(session);
+            }
+            catch (Throwable throwable) {
+                this.diagnostics.error("ADDON_READY_EXCEPTION", string, throwable.getClass().getSimpleName() + ": " + throwable.getMessage());
+            }
+        }
+        for (Map.Entry entry : this.pending.entrySet()) {
+            String id = (String)entry.getKey();
+            AddonDescriptor descriptor = ((DependencyResolver.Node)entry.getValue()).descriptor();
+            boolean loadedOk = linkedHashMap.containsKey(id);
+            AddonSession session = (AddonSession)linkedHashMap.get(id);
+            LinkedHashMap<String, Integer> counts = new LinkedHashMap<String, Integer>();
+            if (loadedOk && session != null) {
+                ExtensionPlatform.putCount(counts, "gene", session.genes.size());
+                ExtensionPlatform.putCount(counts, "gene_category", session.geneCategories.size());
+                ExtensionPlatform.putCount(counts, "gene_effect", session.contributions.size());
+                ExtensionPlatform.putCount(counts, "species", session.species.size());
+                ExtensionPlatform.putCount(counts, "organ", session.organs.size());
+                ExtensionPlatform.putCount(counts, "data_type", session.dataTypes.size());
+                ExtensionPlatform.putCount(counts, "behavior", session.behaviors.size());
+                ExtensionPlatform.putCount(counts, "inheritance_rule", session.inheritanceRules.size());
+                ExtensionPlatform.putCount(counts, "machine", session.machines.size());
+                ExtensionPlatform.putCount(counts, "processing_recipe", session.recipes.size());
+                ExtensionPlatform.putCount(counts, "guide_chapter", session.guideChapters.size());
+                ExtensionPlatform.putCount(counts, "worldgen", session.worldgen.size());
+                ExtensionPlatform.putCount(counts, "config_schema", session.configSchemas.size());
+                ExtensionPlatform.putCount(counts, "script", session.scripts.size());
+                ExtensionPlatform.putCount(counts, "tag", session.tags.size());
+                ExtensionPlatform.putCount(counts, "texture_override", session.textureOverrides.size());
+                ExtensionPlatform.putCount(counts, "description_override", session.descriptionOverrides.size());
+                ExtensionPlatform.putCount(counts, "mechanic_hook", session.mechanicOverrides.size());
+            }
+            ArrayList<String> codes = new ArrayList<String>();
+            for (Diagnostic diagnostic : this.diagnostics.forSource(id)) {
+                if (codes.contains(diagnostic.code())) continue;
+                codes.add(diagnostic.code());
+            }
+            if (!loadedOk && codes.isEmpty()) {
+                this.diagnostics.error("ADDON_REJECTED", id, "addon was rejected during platform freeze");
+                codes.add("ADDON_REJECTED");
+            }
+            this.addonInfos.put(id, new AddonInfo(descriptor.id(), descriptor.version(), descriptor.name(), descriptor.authors(), descriptor.description(), loadedOk ? AddonInfo.Status.LOADED : AddonInfo.Status.REJECTED, descriptor.dependencyIds(), counts, codes));
+        }
+        this.frozen = true;
+    }
+
+    private static void putCount(Map<String, Integer> counts, String key, int value) {
+        if (value > 0) {
+            counts.put(key, value);
+        }
+    }
+
+    private boolean validateSessionContent(AddonSession session, Map<String, AddonSession> candidate) {
+        boolean ok = true;
+        ArrayList<Diagnostic> errors = new ArrayList<Diagnostic>();
+        ContentOrigin origin = session.origin();
+        String source = session.namespace();
+        LinkedHashSet<String> knownGenes = new LinkedHashSet<String>(GeneRegistry.ids());
+        LinkedHashSet<String> knownCategories = new LinkedHashSet<String>(CORE_CATEGORIES);
+        LinkedHashSet<String> knownSpecies = new LinkedHashSet<String>(CORE_SPECIES);
+        LinkedHashSet<String> knownOrgans = new LinkedHashSet<String>();
+        LinkedHashSet<String> knownBehaviors = new LinkedHashSet<String>();
+        LinkedHashSet<String> knownRules = new LinkedHashSet<String>();
+        LinkedHashSet<String> knownMachines = new LinkedHashSet<String>();
+        LinkedHashSet<String> knownRecipes = new LinkedHashSet<String>();
+        LinkedHashSet<String> knownGuideChapters = new LinkedHashSet<String>();
+        for (AddonSession other : candidate.values()) {
+            knownGenes.addAll(other.genes.keySet());
+            knownCategories.addAll(other.geneCategories.keySet());
+            knownSpecies.addAll(other.species.keySet());
+            knownOrgans.addAll(other.organs.keySet());
+            for (GeneSpec gene : other.genes.values()) {
+                for (GeneSpec.OrganBindingSpec organBindingSpec : gene.organs()) {
+                    knownOrgans.add(organBindingSpec.organId());
+                }
+            }
+            knownBehaviors.addAll(other.behaviors.keySet());
+            knownRules.addAll(other.inheritanceRules.keySet());
+            knownMachines.addAll(other.machines.keySet());
+            knownRecipes.addAll(other.recipes.keySet());
+            for (String chapterId : other.guideChapters.keySet()) {
+                knownGuideChapters.add(chapterId);
+            }
+        }
+        LinkedHashSet<String> seenGuidePages = new LinkedHashSet<String>();
+        for (AddonSession other : candidate.values()) {
+            for (GuideChapterSpec chapter : other.guideChapters.values()) {
+                for (com.genecore.api.GuidePageSpec page : chapter.pages()) {
+                    if (seenGuidePages.add(page.id()) || other != session) continue;
+                    errors.add(Diagnostic.error("DUPLICATE_ID", source, "duplicate guide page id: " + page.id()));
+                }
+            }
+        }
+        for (GeneSpec gene : session.genes.values()) {
+            if (!knownCategories.contains(gene.category())) {
+                errors.add(Diagnostic.error("INVALID_GENE_CATEGORY", source, "gene " + gene.id() + " uses unknown category " + gene.category()));
+            }
+            for (String string : gene.conflicts()) {
+                if (ExtensionPlatform.geneKnown(string, knownGenes)) continue;
+                errors.add(Diagnostic.error("UNKNOWN_GENE_REFERENCE", source, "gene " + gene.id() + " conflicts with unknown gene " + string));
+            }
+            for (String string : gene.compatibleSpecies()) {
+                if (knownSpecies.contains(string) || string.startsWith("minecraft:")) continue;
+                errors.add(Diagnostic.error("UNKNOWN_SPECIES", source, "gene " + gene.id() + " lists unknown compatible species " + string));
+            }
+        }
+        for (GeneEffectContribution contribution : session.contributions.values()) {
+            if (ExtensionPlatform.geneKnown(contribution.targetGeneId(), knownGenes)) continue;
+            errors.add(Diagnostic.error("UNKNOWN_GENE_REFERENCE", source, "contribution " + contribution.id() + " targets unknown gene " + contribution.targetGeneId()));
+        }
+        for (SpeciesSpec species : session.species.values()) {
+            for (String string : species.defaultGenes()) {
+                if (ExtensionPlatform.geneKnown(string, knownGenes)) continue;
+                errors.add(Diagnostic.error("UNKNOWN_GENE_REFERENCE", source, "species " + species.id() + " default gene is unknown: " + string));
+            }
+            for (String string : species.organs()) {
+                if (knownOrgans.contains(string)) continue;
+                errors.add(Diagnostic.error("UNKNOWN_ORGAN_REFERENCE", source, "species " + species.id() + " references unknown organ " + string));
+            }
+            for (String string : species.behaviors()) {
+                if (knownBehaviors.contains(string) || string.startsWith("genecore:")) continue;
+                errors.add(Diagnostic.error("UNKNOWN_BEHAVIOR_REFERENCE", source, "species " + species.id() + " references unknown behavior " + string));
+            }
+            if (species.inheritanceRuleId().isEmpty() || knownRules.contains(species.inheritanceRuleId()) || species.inheritanceRuleId().startsWith("genecore:")) continue;
+            errors.add(Diagnostic.error("UNKNOWN_INHERITANCE_RULE", source, "species " + species.id() + " references unknown inheritance rule " + species.inheritanceRuleId()));
+        }
+        for (InheritanceRuleSpec rule : session.inheritanceRules.values()) {
+            for (String string : rule.speciesIds()) {
+                if (CORE_SPECIES.contains(string) || string.startsWith("genecore:")) {
+                    errors.add(Diagnostic.error("CORE_SPECIES_PROTECTED", source, "inheritance rule " + rule.id() + " cannot override core species " + string));
+                    continue;
+                }
+                if (knownSpecies.contains(string)) continue;
+                errors.add(Diagnostic.error("UNKNOWN_SPECIES", source, "inheritance rule " + rule.id() + " references unknown species " + string));
+            }
+            for (String string : rule.geneIds()) {
+                if (ExtensionPlatform.geneKnown(string, knownGenes)) continue;
+                errors.add(Diagnostic.error("UNKNOWN_GENE_REFERENCE", source, "inheritance rule " + rule.id() + " references unknown gene " + string));
+            }
+            if (rule.requiredGuideChapterId().isEmpty() || rule.requiredGuideChapterId().startsWith("genecore:") || knownGuideChapters.contains(rule.requiredGuideChapterId())) continue;
+            errors.add(Diagnostic.error("UNKNOWN_GUIDE_CHAPTER_REFERENCE", source, "inheritance rule " + rule.id() + " requires unknown guide chapter " + rule.requiredGuideChapterId()));
+        }
+        for (MachineSpec machine : session.machines.values()) {
+            for (String string : machine.recipeIds()) {
+                if (knownRecipes.contains(string) || string.startsWith("genecore:")) continue;
+                errors.add(Diagnostic.error("UNKNOWN_RECIPE_REFERENCE", source, "machine " + machine.id() + " references unknown recipe " + string));
+            }
+            if (machine.requiredGuideChapterId().isEmpty() || machine.requiredGuideChapterId().startsWith("genecore:") || knownGuideChapters.contains(machine.requiredGuideChapterId())) continue;
+            errors.add(Diagnostic.error("UNKNOWN_GUIDE_CHAPTER_REFERENCE", source, "machine " + machine.id() + " requires unknown guide chapter " + machine.requiredGuideChapterId()));
+        }
+        for (ProcessingRecipeSpec recipe : session.recipes.values()) {
+            if (!recipe.machineId().startsWith("genecore:") && !knownMachines.contains(recipe.machineId())) {
+                errors.add(Diagnostic.error("UNKNOWN_MACHINE_REFERENCE", source, "recipe " + recipe.id() + " references unknown machine " + recipe.machineId()));
+            }
+            if (recipe.requiredGuideChapterId().isEmpty() || recipe.requiredGuideChapterId().startsWith("genecore:") || knownGuideChapters.contains(recipe.requiredGuideChapterId())) continue;
+            errors.add(Diagnostic.error("UNKNOWN_GUIDE_CHAPTER_REFERENCE", source, "recipe " + recipe.id() + " requires unknown guide chapter " + recipe.requiredGuideChapterId()));
+        }
+        for (ConfigSchemaSpec schema : session.configSchemas.values()) {
+            ArrayList<Diagnostic> configErrors;
+            if (this.configRegistry.validate(schema, origin, true, configErrors = new ArrayList<Diagnostic>())) continue;
+            errors.addAll(configErrors);
+        }
+        for (Diagnostic error : errors) {
+            this.diagnostics.add(error);
+        }
+        if (!errors.isEmpty()) {
+            ok = false;
+        }
+        if (this.diagnostics.forSource(source).stream().anyMatch(Diagnostic::isError)) {
+            ok = false;
+        }
+        return ok;
+    }
+
+    private static boolean geneKnown(String id, Set<String> knownGenes) {
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        String normalized = GeneDefinition.normalize(id);
+        return knownGenes.contains(normalized) || GeneRegistry.exists(normalized);
+    }
+
+    private static GeneDefinition toGeneDefinition(GeneSpec spec) {
+        GeneCategory category = GeneCategory.fromLegacyName(spec.category());
+        ArrayList<GeneEffect> effects = new ArrayList<GeneEffect>();
+        for (GeneSpec.EffectSpec effectSpec : spec.effects()) {
+            effects.add(GeneEffect.of(effectSpec.kind(), effectSpec.target(), effectSpec.amount(), effectSpec.note()));
+        }
+        ArrayList<ProductionCapability> arrayList = new ArrayList<ProductionCapability>();
+        for (GeneSpec.ProductionSpec entry : spec.production()) {
+            arrayList.add(new ProductionCapability(entry.id(), "", entry.proteinId(), entry.outputItemId(), entry.outputCount(), entry.cycleTicks(), entry.nutrientCost(), entry.environmentRequirementId()));
+        }
+        // GeneSpec organ bindings stay in the public API as reserved data-only metadata; the v1.0 P2
+        // runtime organ system was removed, so they are intentionally not projected into GeneMetadata.
+        GeneMetadata geneMetadata = new GeneMetadata(spec.mutationOnly(), effects, spec.appearanceTraits(), arrayList, List.of());
+        return GeneDefinition.of(spec.id(), spec.sourceSpecies(), category, spec.compatibleSpecies(), spec.conflicts(), spec.bandSize(), spec.bandColor(), spec.mutationOnly(), geneMetadata);
+    }
+
+    public List<AddonInfo> addonInfos() {
+        return Collections.unmodifiableList(new ArrayList<AddonInfo>(this.addonInfos.values()));
+    }
+
+    public int runBehaviors(String speciesId, Set<String> activeGenes, long gameTime, Map<String, Object> state) {
+        ArrayList<BehaviorSpec> list = new ArrayList<BehaviorSpec>();
+        for (Sourced<BehaviorSpec> sourced : this.registries.behaviors().values()) {
+            list.add(sourced.value());
+        }
+        list.sort(Comparator.comparing(BehaviorSpec::id));
+        LinkedHashMap<String, Object> sharedState = state == null ? new LinkedHashMap<String, Object>() : new LinkedHashMap<String, Object>(state);
+        int executed = 0;
+        for (BehaviorSpec behavior : list) {
+            if (!behavior.matches(speciesId, activeGenes)) continue;
+            try {
+                behavior.handler().run(new BehaviorSpec.BehaviorContext(speciesId, activeGenes, gameTime, sharedState));
+                ++executed;
+            }
+            catch (RuntimeException ex) {
+                this.diagnostics.error("BEHAVIOR_EXCEPTION", behavior.id(), ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            }
+        }
+        return executed;
+    }
+
+    public List<InheritanceRuleSpec> matchingInheritanceRules(String speciesId, String geneId, String mode) {
+        String gene = geneId == null ? "" : GeneDefinition.normalize(geneId);
+        return this.registries.inheritanceRulesFor(speciesId, gene, mode == null ? "default" : mode);
+    }
+
+    public float inheritanceChanceDelta(String speciesId, String geneId, String mode) {
+        float delta = 0.0f;
+        for (InheritanceRuleSpec rule : this.matchingInheritanceRules(speciesId, geneId, mode)) {
+            delta += rule.chanceDelta();
+        }
+        return delta;
+    }
+
+    public float effectiveInheritanceChance(float baseChance, String speciesId, String geneId, String mode) {
+        float value = baseChance + this.inheritanceChanceDelta(speciesId, geneId, mode);
+        return Math.max(0.0f, Math.min(1.0f, value));
+    }
+
+    public int loadIndex(String addonId) {
+        return this.loadOrder.getOrDefault(addonId, Integer.MAX_VALUE);
+    }
+
+    public String summary() {
+        long errors = this.diagnostics.errors().size();
+        return "frozen=" + this.frozen + ", addons=" + this.addonInfos.size() + ", diagnostics=" + this.diagnostics.all().size() + ", errors=" + errors;
+    }
+
+    public synchronized void resetForTesting() {
+        this.pending.clear();
+        this.sessions.clear();
+        this.addonInfos.clear();
+        this.loadOrder.clear();
+        this.diagnostics.clear();
+        this.registries.clear();
+        this.configRegistry.clear();
+        this.dataRuntime.clear();
+        OverrideRegistry.clear();
+        GeneRegistry.resetExtensions();
+        this.frozen = false;
+        this.coreBootstrapped = false;
+        this.bootstrapCore();
+    }
+
+    public static Optional<ConfigEntryView> findConfig(String fullKey) {
+        return INSTANCE.config().find(fullKey);
+    }
+
+    public static void verifyCoreProtection() {
+        if (GeneRegistry.coreSnapshot().size() != 48) {
+            throw new IllegalStateException("core gene snapshot must contain 48 definitions");
+        }
+    }
+}
+

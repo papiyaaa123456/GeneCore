@@ -1,0 +1,7 @@
+{
+  "type": "genecore:embryo_culture",
+  "embryo": {"tag":"genecore:base_embryos"},
+  "medium": 1,
+  "energy": 24000,
+  "time": 300
+}

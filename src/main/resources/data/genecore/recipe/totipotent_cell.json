@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "genecore:culture_medium"
+    },
+    {
+      "item": "genecore:protein_sample_tube"
+    },
+    {
+      "item": "minecraft:glowstone_dust"
+    },
+    {
+      "item": "minecraft:glass"
+    }
+  ],
+  "result": {
+    "id": "genecore:totipotent_cell",
+    "count": 1
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "type": "genecore:gene_extraction",
+  "input": {
+    "item": "minecraft:egg"
+  },
+  "outputs": [
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "chicken_lay_egg",
+            "count": 1,
+            "source_species": "minecraft:chicken",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.3
+    }
+  ],
+  "energy": 12000,
+  "time": 200
+}

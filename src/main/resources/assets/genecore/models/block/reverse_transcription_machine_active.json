@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/reverse_transcription_machine_front_active",
+    "east": "genecore:block/reverse_transcription_machine_side",
+    "south": "genecore:block/reverse_transcription_machine_side",
+    "west": "genecore:block/reverse_transcription_machine_side",
+    "up": "genecore:block/reverse_transcription_machine_top",
+    "down": "genecore:block/reverse_transcription_machine_side",
+    "particle": "genecore:block/reverse_transcription_machine_side"
+  }
+}

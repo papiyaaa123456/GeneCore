@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "type": "gene",
+  "id": "simpleaddon:spore_veil",
+  "category": "metabolic",
+  "source_species": "simpleaddon:glowcap",
+  "compatible_species": [
+    "simpleaddon:glowcap"
+  ],
+  "band_size": 48,
+  "band_color": 8136448,
+  "effects": [
+    {
+      "kind": "ABILITY",
+      "target": "spore_veil",
+      "amount": 1.0,
+      "note": "JSON example effect"
+    }
+  ],
+  "appearance_traits": [
+    "spore_veil"
+  ]
+}

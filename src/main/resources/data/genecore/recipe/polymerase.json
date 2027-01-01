@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {"item":"genecore:protein_sample_tube"},
+    {"item":"minecraft:glowstone_dust"},
+    {"item":"minecraft:glass_bottle"}
+  ],
+  "result": {"id": "genecore:polymerase", "count": 1}
+}

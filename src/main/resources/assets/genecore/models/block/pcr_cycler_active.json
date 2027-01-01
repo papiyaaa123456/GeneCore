@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/pcr_cycler_front_active",
+    "east": "genecore:block/pcr_cycler_side",
+    "south": "genecore:block/pcr_cycler_side",
+    "west": "genecore:block/pcr_cycler_side",
+    "up": "genecore:block/pcr_cycler_top",
+    "down": "genecore:block/pcr_cycler_side",
+    "particle": "genecore:block/pcr_cycler_side"
+  }
+}

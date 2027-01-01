@@ -1,0 +1,96 @@
+package com.genecore.foundation.breeding;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import com.genecore.foundation.gene.GeneAllele;
+import com.genecore.foundation.gene.GeneDefinition;
+import com.genecore.foundation.gene.Genome;
+import com.genecore.foundation.mutation.MutagenesisEngine;
+import com.genecore.foundation.mutation.MutationRandom;
+import com.genecore.foundation.mutation.MutationSource;
+
+/**
+ * Simple first-version Mendelian sampling (no chromosome recombination, no crossover, no
+ * cross-species DNA fusion). Each unique gene present in either parent is inherited:
+ * - present in both parents: always inherited, one parent's copy is picked at random;
+ * - present in one parent only: 50% chance to be inherited.
+ * The child genome is capped at {@link MutagenesisEngine#MAX_GENES}. A single breeding mutation
+ * roll then runs through the unified {@link MutagenesisEngine} against the registered mutation pool.
+ */
+public final class GenomeInheritance {
+    private GenomeInheritance() {
+    }
+
+    public record Offspring(Genome genome, boolean mutated, String mutationGene, int inheritedGenes) {
+        public Offspring {
+            genome = genome == null ? Genome.empty() : genome;
+            mutationGene = mutationGene == null ? "" : mutationGene;
+        }
+    }
+
+    public static Offspring inherit(String speciesId, Genome parentA, Genome parentB, MutationRandom random,
+            MutationSource mutationSource) {
+        Genome a = parentA == null ? Genome.empty() : parentA;
+        Genome b = parentB == null ? Genome.empty() : parentB;
+        MutationRandom rng = random == null ? MutationRandom.ALWAYS_FAIL : random;
+        Map<String, GeneAllele> inherited = new LinkedHashMap<>();
+        List<String> order = new ArrayList<>();
+        for (GeneAllele allele : a.alleles()) {
+            if (!order.contains(allele.geneId())) {
+                order.add(allele.geneId());
+            }
+        }
+        for (GeneAllele allele : b.alleles()) {
+            if (!order.contains(allele.geneId())) {
+                order.add(allele.geneId());
+            }
+        }
+        for (String geneId : order) {
+            if (inherited.size() >= MutagenesisEngine.MAX_GENES) {
+                break;
+            }
+            GeneAllele fromA = a.allele(geneId);
+            GeneAllele fromB = b.allele(geneId);
+            GeneAllele chosen;
+            if (fromA != null && fromB != null) {
+                chosen = rng.nextDouble() < 0.5D ? fromA : fromB;
+            } else if (fromA != null || fromB != null) {
+                if (rng.nextDouble() >= 0.5D) {
+                    continue;
+                }
+                chosen = fromA != null ? fromA : fromB;
+            } else {
+                continue;
+            }
+            inherited.put(geneId, new GeneAllele(geneId, false));
+        }
+        Genome child = new Genome(new ArrayList<>(inherited.values()));
+        MutagenesisEngine.Outcome outcome = MutagenesisEngine.roll(speciesId, child, mutationSource, rng);
+        if (outcome.mutated()) {
+            return new Offspring(outcome.genome(), true, outcome.geneId(), inherited.size());
+        }
+        return new Offspring(child, false, "", inherited.size());
+    }
+
+    /** Returns true when the two parents' gene sets conflict with each other (diagnostic helper). */
+    public static boolean parentsConflict(Genome parentA, Genome parentB) {
+        Genome a = parentA == null ? Genome.empty() : parentA;
+        Genome b = parentB == null ? Genome.empty() : parentB;
+        for (GeneAllele alleleA : a.alleles()) {
+            for (GeneAllele alleleB : b.alleles()) {
+                GeneDefinition defA = com.genecore.foundation.gene.GeneRegistry.get(alleleA.geneId());
+                GeneDefinition defB = com.genecore.foundation.gene.GeneRegistry.get(alleleB.geneId());
+                if (defA != null && defA.conflictsWith(alleleB.geneId())) {
+                    return true;
+                }
+                if (defB != null && defB.conflictsWith(alleleA.geneId())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}

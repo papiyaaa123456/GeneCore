@@ -1,0 +1,7 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "genecore:item/protein_sample_tube"
+  }
+}
+

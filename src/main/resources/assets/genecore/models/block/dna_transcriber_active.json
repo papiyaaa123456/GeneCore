@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/dna_transcriber_front_active",
+    "east": "genecore:block/dna_transcriber_side",
+    "south": "genecore:block/dna_transcriber_side",
+    "west": "genecore:block/dna_transcriber_side",
+    "up": "genecore:block/dna_transcriber_top",
+    "down": "genecore:block/dna_transcriber_side",
+    "particle": "genecore:block/dna_transcriber_side"
+  }
+}

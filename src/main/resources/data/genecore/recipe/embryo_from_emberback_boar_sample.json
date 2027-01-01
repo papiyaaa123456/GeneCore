@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "genecore:emberback_boar_sample"
+    },
+    {
+      "item": "genecore:culture_medium"
+    },
+    {
+      "item": "minecraft:egg"
+    }
+  ],
+  "result": {
+    "id": "genecore:embryo",
+    "count": 1,
+    "components": {
+      "genecore:species": "genecore:emberback_boar"
+    }
+  }
+}

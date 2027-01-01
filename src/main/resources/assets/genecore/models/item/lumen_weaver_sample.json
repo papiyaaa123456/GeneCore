@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "genecore:item/lumen_weaver_sample"
+  }
+}

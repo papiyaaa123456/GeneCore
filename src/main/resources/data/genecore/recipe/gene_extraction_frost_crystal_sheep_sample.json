@@ -1,0 +1,27 @@
+{
+  "type": "genecore:gene_extraction",
+  "input": {
+    "item": "genecore:frost_crystal_sheep_sample"
+  },
+  "outputs": [
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "frost_adaptation",
+            "count": 1,
+            "source_species": "genecore:frost_crystal_sheep",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 1.0
+    }
+  ],
+  "energy": 12000,
+  "time": 200
+}

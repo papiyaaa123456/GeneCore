@@ -1,0 +1,9 @@
+{
+  "type": "genecore:pcr",
+  "template": {"tag":"genecore:pcr_templates"},
+  "primer": {"item":"genecore:pcr_primer"},
+  "polymerase": {"item":"genecore:polymerase"},
+  "buffer": {"item":"genecore:buffer"},
+  "energy": 14400,
+  "time": 240
+}

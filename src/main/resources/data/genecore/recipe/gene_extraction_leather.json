@@ -1,0 +1,44 @@
+{
+  "type": "genecore:gene_extraction",
+  "input": {
+    "item": "minecraft:leather"
+  },
+  "outputs": [
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "cow_hide",
+            "count": 1,
+            "source_species": "minecraft:cow",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.8
+    },
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "giant",
+            "count": 1,
+            "source_species": "minecraft:cow",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 0.35
+    }
+  ],
+  "energy": 12000,
+  "time": 200
+}

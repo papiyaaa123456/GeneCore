@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "genecore:frost_crystal_sheep_sample"
+    },
+    {
+      "item": "genecore:culture_medium"
+    },
+    {
+      "item": "minecraft:egg"
+    }
+  ],
+  "result": {
+    "id": "genecore:embryo",
+    "count": 1,
+    "components": {
+      "genecore:species": "genecore:frost_crystal_sheep"
+    }
+  }
+}

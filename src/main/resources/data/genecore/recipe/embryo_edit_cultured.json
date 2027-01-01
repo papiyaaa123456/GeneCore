@@ -1,0 +1,7 @@
+{
+  "type": "genecore:embryo_culture",
+  "embryo": {"item":"genecore:cultured_embryo"},
+  "medium": 1,
+  "energy": 16000,
+  "time": 200
+}

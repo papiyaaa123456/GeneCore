@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    {
+      "item": "minecraft:iron_block"
+    },
+    {
+      "item": "genecore:mutation_catalyst"
+    },
+    {
+      "item": "genecore:mutation_catalyst"
+    },
+    {
+      "item": "minecraft:glass"
+    },
+    {
+      "item": "minecraft:amethyst_shard"
+    }
+  ],
+  "result": {
+    "id": "genecore:mutagen_chamber",
+    "count": 1
+  }
+}

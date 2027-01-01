@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "genecore:block/automation_hub_front_active",
+    "east": "genecore:block/automation_hub_side",
+    "south": "genecore:block/automation_hub_side",
+    "west": "genecore:block/automation_hub_side",
+    "up": "genecore:block/automation_hub_top",
+    "down": "genecore:block/automation_hub_side",
+    "particle": "genecore:block/automation_hub_side"
+  }
+}

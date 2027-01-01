@@ -1,0 +1,8 @@
+{
+  "replace": false,
+  "values": [
+    "genecore:dna_sample_tube",
+    "genecore:rna_sample_tube",
+    "genecore:protein_sample_tube"
+  ]
+}

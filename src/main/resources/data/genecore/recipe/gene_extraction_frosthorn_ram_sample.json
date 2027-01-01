@@ -1,0 +1,27 @@
+{
+  "type": "genecore:gene_extraction",
+  "input": {
+    "item": "genecore:frosthorn_ram_sample"
+  },
+  "outputs": [
+    {
+      "stack": {
+        "id": "genecore:biological_extract",
+        "count": 1,
+        "components": {
+          "genecore:extract_data": {
+            "schema_version": 1,
+            "gene": "vocal_sac",
+            "count": 1,
+            "source_species": "genecore:frosthorn_ram",
+            "source_kind": "gene_extraction",
+            "source_detail": ""
+          }
+        }
+      },
+      "chance": 1.0
+    }
+  ],
+  "energy": 12000,
+  "time": 200
+}
