@@ -1,0 +1,333 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.152'
+    id 'idea'
+}
+
+tasks.named('wrapper', Wrapper).configure {
+    distributionType = Wrapper.DistributionType.BIN
+}
+
+version = mod_version
+group = mod_group_id
+
+sourceSets.main.resources {
+    srcDir('src/generated/resources')
+    exclude("**/*.bbmodel")
+    exclude("src/generated/**/.cache")
+}
+
+repositories {
+    maven {
+        name = 'BlameJared (JEI)'
+        url = 'https://maven.blamejared.com'
+        content {
+            includeGroup 'mezz.jei'
+        }
+    }
+}
+
+base {
+    archivesName = mod_name
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+// Pure-Java logic tests reference Minecraft Codec/DataComponent classes;
+// give the test source set the same compile/runtime libraries without launching the game.
+sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
+sourceSets.test.runtimeClasspath += sourceSets.main.runtimeClasspath
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        gameTestServer {
+            type = "gameTestServer"
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            gameDirectory = project.file('run-gameTest')
+        }
+
+        data {
+            data()
+            programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
+        }
+
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+configurations {
+    runtimeClasspath.extendsFrom localRuntime
+}
+
+dependencies {
+    // JEI is optional: only the API is needed at compile time.
+    compileOnly "mezz.jei:jei-${minecraft_version}-common-api:${jei_version}"
+    compileOnly "mezz.jei:jei-${minecraft_version}-neoforge-api:${jei_version}"
+    // EMI is optional: full mod jar vendored under libs/ is used compile-only for the native plugin.
+    compileOnly files('libs/emi-neoforge-1.1.22+1.21.1.jar')
+}
+
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            neo_version            : neo_version,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+            mod_authors            : mod_authors,
+            mod_description        : mod_description,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+// Stage 22: standalone example addon module compiled against the public Extension API and main classes.
+sourceSets {
+    exampleAddon {
+        java.srcDir 'examples/simple-addon/src/main/java'
+        resources.srcDir 'examples/simple-addon/src/main/resources'
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += output + compileClasspath + sourceSets.main.runtimeClasspath
+    }
+}
+configurations {
+    exampleAddonImplementation.extendsFrom implementation
+    exampleAddonCompileOnly.extendsFrom compileOnly
+    exampleAddonRuntimeOnly.extendsFrom runtimeOnly
+}
+sourceSets.test.compileClasspath += sourceSets.exampleAddon.output
+sourceSets.test.runtimeClasspath += sourceSets.exampleAddon.output
+tasks.named('compileTestJava') {
+    dependsOn tasks.named('exampleAddonClasses')
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+idea {
+    module {
+        downloadSources = true
+        downloadJavadoc = false
+    }
+}
+
+// The project has no JUnit dependency; pure-Java logic tests are executed by stage*LogicTest tasks.
+tasks.named('test') {
+    enabled = false
+}
+
+
+tasks.register('stage5LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the Stage 5 pure-Java embryo incubation logic tests without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage5LogicTest'
+}
+
+
+
+tasks.register('stage8LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the Stage 8 pure-Java growth stage, phenotype trait and snapshot logic tests without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage8LogicTest'
+}
+
+tasks.register('stage9LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the Stage 9 pure-Java automation controller logic tests without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage9LogicTest'
+}
+
+
+
+
+
+
+
+
+tasks.register('stage19LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 19 Foundation Refactor pure-Java checks for the unified gene registry, DNA/RNA/protein models, expression service + cache, animal data migration, hosting registry and event-driven production settlement without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage19FoundationLogicTest'
+}
+
+
+tasks.register('stage21LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 21 Central Dogma pure-Java checks for unified DNA/RNA/protein data, extraction, combination, editing, copying, transcription, natural protein synthesis and resources without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage21CentralDogmaLogicTest'
+}
+
+tasks.register('stage21SampleTubeLogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 21 sample tube pure-Java checks for three item kinds, shared data queries, payload codecs, textures, models, static tags and localization without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage21SampleTubeLogicTest'
+}
+
+tasks.register('stage22LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 22 Extension Platform pure-Java checks for additive genes/effects, species, organs, data types, machines, guide chapters, dependencies, conflicts, config, JSON and API versioning without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage22ExtensionLogicTest'
+}
+
+tasks.register('stage22ExampleAddonRun', JavaExec) {
+    group = 'verification'
+    description = 'Compiles and runs the standalone example addon verification against the public Extension API without launching Minecraft.'
+    dependsOn tasks.named('exampleAddonClasses')
+    classpath = sourceSets.exampleAddon.runtimeClasspath
+    mainClass = 'com.example.genecoreaddon.SimpleAddonVerification'
+}
+
+
+tasks.register('stage22P2LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs P2 consolidation pure-Java checks: tutorial book/catalog/API, removed research/quest/codex/calibrator/organ runtime, unified DNA item and embryo gate without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage22P2ConsolidationLogicTest'
+}
+
+tasks.register('stage26LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 26 pure-Java checks: mutant creature samples capture natural + acquired profile genes and the gene extractor emits guaranteed crude extracts for acquired genes without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage26MutantSampleLogicTest'
+}
+
+tasks.register('stage27LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 27 pure-Java checks: Embryo Editor preview/validation, embryo growth chamber split, GUI caching/wiring, recipes, JEI/EMI, guide and localization without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage27EmbryoEditorLogicTest'
+}
+
+tasks.register('stage28LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 28 pure-Java checks: battery item charge display/persistence and bio-generator JEI/EMI fuel energy listing without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage28BatteryJeiLogicTest'
+}
+
+tasks.register('stage29LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 29 pure-Java checks: lumen weaver upright leg pose and original-species AI inheritance without launching Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage29CreatureFixLogicTest'
+}
+
+
+tasks.register('stage30LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 30 pure-Java checks: removed dominance/sequence/integrity remnants and deterministic genecore.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage30SimplificationLogicTest'
+}
+
+tasks.register('stage31LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 31 pure-Java checks: emberback boar defensive melee goals, 4.0 gore damage and ATTACK_DAMAGE attribute.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage31BoarAttackLogicTest'
+}
+
+tasks.register('stage32LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 32 pure-Java checks: the three original mutant species are native GeneCore entities with vanilla-template spawn eggs, dedicated samples and signature natural genes.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage32NativeSpeciesLogicTest'
+}
+
+tasks.register('stage33LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 33 pure-Java checks: concrete tagged JEI/EMI recipe variants, untagged default DNA/embryo, and native-only biological samples.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage33RecipeViewerLogicTest'
+}
+
+tasks.register('stage34LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 34 pure-Java checks: gene appearance/function phenotype classification, tooltip labels and pipeline gates.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage34GenePhenotypeClassLogicTest'
+}
+
+tasks.register('stage35LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 35 pure-Java checks: edited embryos hatch only in the Embryo Growth Chamber and hatched creatures are juveniles.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage35EmbryoJuvenileLogicTest'
+}
+
+tasks.register('stage37LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 37 pure-Java checks: every appearance gene has visible textured geometry/overlays and body scaling across hosts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage37AppearanceVisualsLogicTest'
+}
+
+tasks.register('stage38LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 38 pure-Java checks: open extension override bus for textures, descriptions and mechanic hooks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage38OpenExtensionLogicTest'
+}
