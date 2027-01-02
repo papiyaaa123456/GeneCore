@@ -395,3 +395,11 @@ tasks.register('stage05LogicTest', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.genecore.GeneCoreStage05MechanicControlLogicTest'
 }
+
+tasks.register('stage06LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 06 pure-Java checks for the Universal Creature Adaptation System: species identity, capability inheritance/conflicts, modular adapters, priority merge/replacement, cross-species gene compatibility, ability/appearance/phenotype wiring, persistence/migration, addon lifecycle rollback, concurrency and versioned cache performance.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage06UniversalAdaptationLogicTest'
+}

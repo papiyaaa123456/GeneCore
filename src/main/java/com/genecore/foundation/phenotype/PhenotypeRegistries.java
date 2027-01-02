@@ -30,6 +30,9 @@ public final class PhenotypeRegistries {
         EffectExecutorRegistry.resetExtensions();
         AbilityExecutionRegistry.resetExtensionsForTesting();
         SpeciesAbilityAdapterRegistry.resetExtensionsForTesting();
+        com.genecore.foundation.adaptation.CreatureSpeciesRegistry.resetExtensionsForTesting();
+        com.genecore.foundation.adaptation.CreatureCapabilityRegistry.resetExtensionsForTesting();
+        com.genecore.foundation.adaptation.CreatureAdapterRegistry.resetExtensionsForTesting();
     }
 
     /**
@@ -70,7 +73,10 @@ public final class PhenotypeRegistries {
                 + AbilityRegistry.version() * 13L + PhenotypeContributors.version()
                 + AppearanceTraitRegistry.version() * 7L + AppearanceAdapterRegistry.version()
                 + EffectExecutorRegistry.version() * 3L + AbilityExecutionRegistry.version() * 5L
-                + SpeciesAbilityAdapterRegistry.version() * 11L;
+                + SpeciesAbilityAdapterRegistry.version() * 11L
+                + com.genecore.foundation.adaptation.CreatureSpeciesRegistry.version() * 19L
+                + com.genecore.foundation.adaptation.CreatureCapabilityRegistry.version() * 23L
+                + com.genecore.foundation.adaptation.CreatureAdapterRegistry.version() * 29L;
     }
 
     public static final class Snapshot {

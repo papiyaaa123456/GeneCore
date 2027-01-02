@@ -145,7 +145,8 @@ public record Gene(
         data.put("gene", this.fullId());
         data.put("species", speciesId == null ? "" : speciesId);
         return ExtensionHooks.booleanMechanicLazy(MechanicPoint.GENE_COMPATIBILITY, this.fullId(), data,
-                () -> this.compatibleSpecies.isEmpty() || this.compatibleSpecies.contains(speciesId),
+                () -> com.genecore.foundation.adaptation.CreatureAdaptationService
+                        .geneCompatibility(this.fullId(), speciesId, this.compatibleSpecies).compatible(),
                 false, false);
     }
 

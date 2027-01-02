@@ -158,6 +158,54 @@ public final class GeneCoreApi {
         return com.genecore.foundation.extension.ContributionRegistry.setEnabled(contributionId, enabled);
     }
 
+    /** Stage 06: registers an immediate external species identity contribution. */
+    public static boolean registerCreatureSpecies(ExtensionDescriptor descriptor, CreatureSpeciesSpec spec) {
+        return com.genecore.foundation.adaptation.CreatureSpeciesRegistry.registerExtension(descriptor, spec);
+    }
+
+    /** Stage 06: registers an immediate external creature capability contribution. */
+    public static boolean registerCreatureCapability(ExtensionDescriptor descriptor, CreatureCapabilitySpec spec) {
+        return com.genecore.foundation.adaptation.CreatureCapabilityRegistry.registerExtension(descriptor, spec);
+    }
+
+    /** Stage 06: registers an immediate external creature adapter contribution. */
+    public static boolean registerCreatureAdapter(ExtensionDescriptor descriptor, CreatureAdapter adapter) {
+        return !com.genecore.foundation.adaptation.CreatureAdapterRegistry
+                .registerExtension(descriptor, adapter).isEmpty();
+    }
+
+    /** Stage 06: resolves the effective merged adapter snapshot for a species/entity id. */
+    public static java.util.Optional<com.genecore.foundation.adaptation.CreatureAdapterRegistry.ResolvedCreatureAdapter>
+            creatureAdapter(String speciesOrEntityId) {
+        return com.genecore.foundation.adaptation.CreatureAdapterRegistry.find(speciesOrEntityId);
+    }
+
+    /** Stage 06: effective expanded capability ids for a species/entity id. */
+    public static java.util.Set<String> creatureCapabilities(String speciesOrEntityId) {
+        return com.genecore.foundation.adaptation.CreatureAdaptationService.capabilities(speciesOrEntityId);
+    }
+
+    /** Stage 06: deterministic classifications for an entity type (primary first, conflicts preserved). */
+    public static List<String> creatureEntityClassifications(String entityTypeId) {
+        return com.genecore.foundation.adaptation.CreatureSpeciesRegistry.classificationsForEntity(entityTypeId);
+    }
+
+    /** Stage 06: unified gene compatibility result including species ancestry and adapter veto. */
+    public static CreatureCompatibilityResult creatureGeneCompatibility(String geneId, String speciesOrEntityId) {
+        com.genecore.foundation.gene.GeneDefinition definition =
+                com.genecore.foundation.gene.GeneRegistry.get(geneId);
+        if (definition == null) {
+            return CreatureCompatibilityResult.deny("GENE_NOT_FOUND", "unknown gene " + geneId);
+        }
+        return com.genecore.foundation.adaptation.CreatureAdaptationService
+                .geneCompatibility(definition, speciesOrEntityId);
+    }
+
+    /** Stage 06: optional species identity lookup. */
+    public static java.util.Optional<CreatureSpeciesSpec> creatureSpecies(String speciesId) {
+        return com.genecore.foundation.adaptation.CreatureSpeciesRegistry.find(speciesId);
+    }
+
     /** Stage 04: uninstall one contribution and physically clean its resource entry. */
     public static boolean uninstallContribution(String contributionId) {
         return com.genecore.foundation.extension.ContributionRegistry.uninstallContribution(contributionId);

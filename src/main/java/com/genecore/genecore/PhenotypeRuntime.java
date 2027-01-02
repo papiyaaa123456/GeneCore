@@ -100,7 +100,12 @@ public final class PhenotypeRuntime {
     }
 
     public static String speciesId(LivingEntity entity) {
-        return entity == null ? "" : BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+        if (entity == null) {
+            return "";
+        }
+        net.minecraft.resources.ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        return key == null ? "" : com.genecore.foundation.adaptation.CreatureAdaptationService
+                .runtimeSpeciesId(key.toString());
     }
 
     private static ResolvedPhenotype empty(LivingEntity entity) {
@@ -111,6 +116,10 @@ public final class PhenotypeRuntime {
     /** Unified ability execution entry: expressed + wired executor + optional ABILITY_EXECUTION hook. */
     public static boolean canExecute(LivingEntity entity, GeneticProfile profile, String abilityId) {
         if (profile == null) {
+            return false;
+        }
+        if (!com.genecore.foundation.adaptation.CreatureAdaptationService
+                .abilitySupport(speciesId(entity), abilityId).compatible()) {
             return false;
         }
         ResolvedPhenotype phenotype = of(entity, profile);

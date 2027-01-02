@@ -48,6 +48,11 @@ public final class OriginalSpeciesData {
             return null;
         }
         String entityTypeId = key.toString();
+        java.util.Optional<String> canonical =
+                com.genecore.foundation.adaptation.CreatureAdaptationService.canonicalSpeciesId(entityTypeId);
+        if (canonical.isPresent()) {
+            return canonical.get();
+        }
         if (SpeciesAdapterRegistry.isSupported(entityTypeId)
                 || ExtensionPlatform.getInstance().speciesSpecForEntity(entityTypeId).isPresent()) {
             return entityTypeId;
@@ -67,8 +72,12 @@ public final class OriginalSpeciesData {
         }
         GeneticProfile profile = new GeneticProfile();
         List<String> defaultGenes = null;
+        java.util.Set<String> creatureDefaults =
+                com.genecore.foundation.adaptation.CreatureAdaptationService.defaultGenes(species);
         SpeciesAdapterRegistry.Resolved resolved = SpeciesAdapterRegistry.resolve(species);
-        if (resolved != null && resolved.species() != null) {
+        if (!creatureDefaults.isEmpty()) {
+            defaultGenes = List.copyOf(creatureDefaults);
+        } else if (resolved != null && resolved.species() != null) {
             defaultGenes = List.copyOf(resolved.species().defaultGenes());
         } else {
             var speciesSpec = ExtensionPlatform.getInstance().speciesSpecForEntity(species);

@@ -246,16 +246,22 @@ public final class SpeciesAbilityAdapterRegistry {
                         "species adapter for " + species + " does not support " + ability);
             }
         }
+        com.genecore.api.CreatureCompatibilityResult creatureSupport =
+                com.genecore.foundation.adaptation.CreatureAdaptationService.abilitySupport(species, ability);
+        if (!creatureSupport.compatible()) {
+            return new SupportResult(false, creatureSupport.code(), creatureSupport.detail());
+        }
         if (sourceGenes != null) {
             for (String source : sourceGenes) {
                 GeneDefinition definition = GeneRegistry.get(source);
                 if (definition == null) {
                     continue;
                 }
-                Set<String> compatible = definition.compatibleSpecies();
-                if (!compatible.isEmpty() && !compatible.contains(species)) {
-                    return new SupportResult(false, "GENE_SPECIES_INCOMPATIBLE",
-                            "gene " + definition.id() + " is not compatible with " + species);
+                com.genecore.api.CreatureCompatibilityResult compatibility =
+                        com.genecore.foundation.adaptation.CreatureAdaptationService
+                                .geneCompatibility(definition, species);
+                if (!compatibility.compatible()) {
+                    return new SupportResult(false, compatibility.code(), compatibility.detail());
                 }
             }
         }
@@ -277,6 +283,8 @@ public final class SpeciesAbilityAdapterRegistry {
                 }
             }
         }
+        com.genecore.foundation.adaptation.CreatureAdaptationService.applyAbilityParameters(merged,
+                speciesId, abilityId, spec);
         return Collections.unmodifiableMap(merged);
     }
 

@@ -354,6 +354,11 @@ public final class AppearanceAdapterRegistry {
         if (entityTypeId == null) {
             return null;
         }
+        SpeciesAppearanceAdapterSpec stage06 =
+                com.genecore.foundation.adaptation.CreatureAdapterRegistry.appearanceAdapterFor(entityTypeId);
+        if (stage06 != null) {
+            return stage06;
+        }
         return computeSpec(entityTypeId);
     }
 

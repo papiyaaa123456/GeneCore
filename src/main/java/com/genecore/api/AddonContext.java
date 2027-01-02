@@ -114,6 +114,28 @@ public interface AddonContext {
         return false;
     }
 
+    /**
+     * Stage 06: registers a unified creature adapter (identity, capability profile, optional
+     * ability/appearance contracts, phenotype parameters and data hooks) under the given extension.
+     * Legacy Stage 02/03 contracts remain valid and are used as optional fallbacks.
+     */
+    public default boolean registerCreatureAdapter(ExtensionDescriptor descriptor,
+            com.genecore.api.CreatureAdapter adapter) {
+        return false;
+    }
+
+    /** Stage 06: registers a species identity (entity types, parent categories, default genes/attributes). */
+    public default boolean registerCreatureSpecies(ExtensionDescriptor descriptor,
+            com.genecore.api.CreatureSpeciesSpec spec) {
+        return false;
+    }
+
+    /** Stage 06: registers a custom creature capability with parent inheritance and conflict metadata. */
+    public default boolean registerCreatureCapability(ExtensionDescriptor descriptor,
+            com.genecore.api.CreatureCapabilitySpec spec) {
+        return false;
+    }
+
     /** Registers a new appearance trait with its layers, palette, flags and scaling rule. */
     public default boolean registerAppearanceTrait(com.genecore.foundation.phenotype.AppearanceTraitSpec spec) {
         return false;

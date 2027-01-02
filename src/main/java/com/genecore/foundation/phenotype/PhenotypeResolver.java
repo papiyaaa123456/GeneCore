@@ -56,11 +56,15 @@ public final class PhenotypeResolver {
         long effectVersion = EffectTypeRegistry.version();
         long combinerVersion = EffectCombinerRegistry.version();
         long contributorVersion = PhenotypeContributors.version();
+        long creatureVersion = com.genecore.foundation.adaptation.CreatureAdapterRegistry.version() * 37L
+                + com.genecore.foundation.adaptation.CreatureSpeciesRegistry.version() * 41L
+                + com.genecore.foundation.adaptation.CreatureCapabilityRegistry.version() * 43L;
         long abilityVersion = AbilityRegistry.version() * 31L
                 + com.genecore.foundation.ability.AbilityExecutionRegistry.version() * 17L
-                + com.genecore.foundation.ability.SpeciesAbilityAdapterRegistry.version();
+                + com.genecore.foundation.ability.SpeciesAbilityAdapterRegistry.version()
+                + creatureVersion;
         long traitVersion = AppearanceTraitRegistry.version();
-        long adapterVersion = AppearanceAdapterRegistry.version();
+        long adapterVersion = AppearanceAdapterRegistry.version() + creatureVersion;
         long mechanicVersion = OverrideRegistry.mechanicVersion() * 31L
                 + com.genecore.foundation.extension.ExtensionRegistry.version();
         PhenotypeCache.PhenotypeKey phenotypeKey = new PhenotypeCache.PhenotypeKey(

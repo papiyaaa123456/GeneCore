@@ -43,7 +43,9 @@ public final class AnimalDataService {
         if (entity == null) {
             return "";
         }
-        return BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+        net.minecraft.resources.ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        return key == null ? "" : com.genecore.foundation.adaptation.CreatureAdaptationService
+                .runtimeSpeciesId(key.toString());
     }
 
     /** Growth stage id in the foundation naming ({@code JUVENILE}/{@code ADOLESCENT}/{@code ADULT}). */

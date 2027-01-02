@@ -21,6 +21,9 @@ import com.genecore.api.GenePatch;
 import com.genecore.api.GeneSpec;
 import com.genecore.api.MechanicWrapper;
 import com.genecore.foundation.ability.SpeciesAbilityAdapterSpec;
+import com.genecore.foundation.adaptation.CreatureAdapterRegistry;
+import com.genecore.foundation.adaptation.CreatureCapabilityRegistry;
+import com.genecore.foundation.adaptation.CreatureSpeciesRegistry;
 import com.genecore.foundation.adaptation.SpeciesAdapterRegistry;
 import com.genecore.foundation.extension.ContributionRegistry;
 import com.genecore.foundation.extension.ExtensionRegistry;
@@ -83,6 +86,18 @@ implements AddonContext {
     final List<StagedGenePatch> genePatches = new ArrayList<>();
     final List<StagedGeneDisable> geneDisables = new ArrayList<>();
     final List<StagedSpeciesAdapter> speciesAdapters = new ArrayList<>();
+    final Map<String, StagedCreatureSpecies> creatureSpeciesStaged = new LinkedHashMap<>();
+    final Map<String, StagedCreatureCapability> creatureCapabilitiesStaged = new LinkedHashMap<>();
+    final Map<String, StagedCreatureAdapter> creatureAdaptersStaged = new LinkedHashMap<>();
+    record StagedCreatureSpecies(ExtensionDescriptor descriptor,
+            com.genecore.api.CreatureSpeciesSpec spec) {
+    }
+    record StagedCreatureCapability(ExtensionDescriptor descriptor,
+            com.genecore.api.CreatureCapabilitySpec spec) {
+    }
+    record StagedCreatureAdapter(ExtensionDescriptor descriptor,
+            com.genecore.api.CreatureAdapter adapter) {
+    }
     final Map<String, com.genecore.foundation.phenotype.EffectTypeSpec> effectTypes = new LinkedHashMap<>();
     final Map<String, com.genecore.foundation.phenotype.EffectExecutor> effectExecutors = new LinkedHashMap<>();
     final Map<String, com.genecore.foundation.phenotype.EffectCombiner> effectCombiners = new LinkedHashMap<>();
@@ -421,6 +436,42 @@ implements AddonContext {
                 throw new IllegalStateException("species adapter rejected: " + entry.spec().entityTypeId());
             }
         }
+        this.commitCreatureAdaptation();
+    }
+
+    /** Stage 06 commit phase: species/capabilities first, then creature adapters under same lifecycle. */
+    void commitCreatureAdaptation() {
+        for (StagedCreatureSpecies entry : this.creatureSpeciesStaged.values()) {
+            if (!CreatureSpeciesRegistry.registerExtension(entry.descriptor(), entry.spec())) {
+                throw new IllegalStateException("creature species rejected: " + entry.spec().id());
+            }
+        }
+        for (StagedCreatureCapability entry : this.creatureCapabilitiesStaged.values()) {
+            if (!CreatureCapabilityRegistry.registerExtension(entry.descriptor(), entry.spec())) {
+                throw new IllegalStateException("creature capability rejected: " + entry.spec().id());
+            }
+        }
+        for (StagedCreatureAdapter entry : this.creatureAdaptersStaged.values()) {
+            if (CreatureAdapterRegistry.registerExtension(entry.descriptor(), entry.adapter()).isEmpty()) {
+                throw new IllegalStateException("creature adapter rejected: " + entry.adapter().id());
+            }
+        }
+    }
+
+    private boolean stageCreatureDescriptor(ExtensionDescriptor descriptor, String what) {
+        if (descriptor == null || !ExtensionPlatform.isNamespacedId(descriptor.extensionId())
+                || !this.descriptor.id().equals(descriptor.ownerModId())
+                || !descriptor.extensionId().startsWith(this.descriptor.id() + ":")) {
+            return this.reject("EXTENSION_OWNER_MISMATCH",
+                    what + " descriptor must belong to addon namespace " + this.descriptor.id());
+        }
+        ExtensionDescriptor existing = this.extensionDescriptors.get(descriptor.extensionId());
+        if (existing != null && !existing.equals(descriptor)) {
+            return this.reject("DUPLICATE_EXTENSION_ID",
+                    "extension already declared in this addon: " + descriptor.extensionId());
+        }
+        this.extensionDescriptors.put(descriptor.extensionId(), descriptor);
+        return true;
     }
 
     private final class SessionOverrides implements ExtensionOverrides {
@@ -868,6 +919,102 @@ implements AddonContext {
             }
         }
         this.speciesAdapters.add(new StagedSpeciesAdapter(descriptor, spec));
+        return true;
+    }
+
+    @Override
+    public boolean registerCreatureAdapter(ExtensionDescriptor descriptor,
+            com.genecore.api.CreatureAdapter adapter) {
+        if (!this.checkOpen("creature adapter")) {
+            return false;
+        }
+        if (adapter == null || !this.stageCreatureDescriptor(descriptor, "creature adapter")) {
+            return false;
+        }
+        String adapterId = adapter.id();
+        if (adapterId == null || !this.uniqueId(adapterId, this.creatureAdaptersStaged, "creature adapter")) {
+            return false;
+        }
+        if (!ExtensionPlatform.isNamespacedId(adapter.speciesId())) {
+            return this.reject("INVALID_CREATURE_ADAPTER",
+                    "creature adapter species id must be namespaced: " + adapter.speciesId());
+        }
+        for (String entityTypeId : adapter.entityTypeIds()) {
+            if (!ExtensionPlatform.isNamespacedId(entityTypeId)) {
+                return this.reject("INVALID_CREATURE_ADAPTER",
+                        "creature adapter entity type must be namespaced: " + entityTypeId);
+            }
+        }
+        if (adapter.abilityAdapter() != null && adapter.abilityAdapter().entityTypeId() != null
+                && !ExtensionPlatform.isNamespacedId(adapter.abilityAdapter().entityTypeId())) {
+            return this.reject("INVALID_CREATURE_ADAPTER", "ability contract requires a namespaced entity type");
+        }
+        if (adapter.appearanceAdapter() != null) {
+            String appearanceTarget = adapter.appearanceAdapter().entityTypeId();
+            if (!ExtensionPlatform.isNamespacedId(appearanceTarget)
+                    || com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec.FALLBACK_ID
+                            .equals(appearanceTarget)) {
+                return this.reject("INVALID_CREATURE_ADAPTER",
+                        "appearance contract requires a namespaced non-fallback entity type");
+            }
+        }
+        this.creatureAdaptersStaged.put(adapterId, new StagedCreatureAdapter(descriptor, adapter));
+        return true;
+    }
+
+    @Override
+    public boolean registerCreatureSpecies(ExtensionDescriptor descriptor,
+            com.genecore.api.CreatureSpeciesSpec spec) {
+        if (!this.checkOpen("creature species")) {
+            return false;
+        }
+        if (spec == null || !this.stageCreatureDescriptor(descriptor, "creature species")) {
+            return false;
+        }
+        if (!this.uniqueId(spec.id(), this.creatureSpeciesStaged, "creature species")) {
+            return false;
+        }
+        for (String parent : spec.parentSpecies()) {
+            if (!ExtensionPlatform.isNamespacedId(parent)) {
+                return this.reject("INVALID_CREATURE_SPECIES",
+                        "parent species id must be namespaced: " + parent);
+            }
+        }
+        for (String entityTypeId : spec.entityTypeIds()) {
+            if (!ExtensionPlatform.isNamespacedId(entityTypeId)) {
+                return this.reject("INVALID_CREATURE_SPECIES",
+                        "species entity type must be namespaced: " + entityTypeId);
+            }
+        }
+        this.creatureSpeciesStaged.put(spec.id(), new StagedCreatureSpecies(descriptor, spec));
+        return true;
+    }
+
+    @Override
+    public boolean registerCreatureCapability(ExtensionDescriptor descriptor,
+            com.genecore.api.CreatureCapabilitySpec spec) {
+        if (!this.checkOpen("creature capability")) {
+            return false;
+        }
+        if (spec == null || !this.stageCreatureDescriptor(descriptor, "creature capability")) {
+            return false;
+        }
+        if (!this.uniqueId(spec.id(), this.creatureCapabilitiesStaged, "creature capability")) {
+            return false;
+        }
+        for (String parent : spec.parents()) {
+            if (!ExtensionPlatform.isNamespacedId(parent)) {
+                return this.reject("INVALID_CREATURE_CAPABILITY",
+                        "parent capability id must be namespaced: " + parent);
+            }
+        }
+        for (String conflict : spec.conflictsWith()) {
+            if (!ExtensionPlatform.isNamespacedId(conflict)) {
+                return this.reject("INVALID_CREATURE_CAPABILITY",
+                        "conflicting capability id must be namespaced: " + conflict);
+            }
+        }
+        this.creatureCapabilitiesStaged.put(spec.id(), new StagedCreatureCapability(descriptor, spec));
         return true;
     }
 

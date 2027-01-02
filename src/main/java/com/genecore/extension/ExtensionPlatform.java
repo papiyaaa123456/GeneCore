@@ -347,6 +347,12 @@ public final class ExtensionPlatform {
                 com.genecore.foundation.extension.ExtensionRegistry.snapshotState();
         com.genecore.foundation.adaptation.SpeciesAdapterRegistry.Snapshot speciesAdapterBaseline =
                 com.genecore.foundation.adaptation.SpeciesAdapterRegistry.snapshotState();
+        com.genecore.foundation.adaptation.CreatureSpeciesRegistry.Snapshot creatureSpeciesBaseline =
+                com.genecore.foundation.adaptation.CreatureSpeciesRegistry.snapshotState();
+        com.genecore.foundation.adaptation.CreatureCapabilityRegistry.Snapshot creatureCapabilityBaseline =
+                com.genecore.foundation.adaptation.CreatureCapabilityRegistry.snapshotState();
+        com.genecore.foundation.adaptation.CreatureAdapterRegistry.Snapshot creatureAdapterBaseline =
+                com.genecore.foundation.adaptation.CreatureAdapterRegistry.snapshotState();
         PhenotypeRegistries.Snapshot phenotypeBaseline = PhenotypeRegistries.snapshotState();
         ContributionRegistry.Snapshot contributionBaseline = ContributionRegistry.snapshotState();
         boolean committed = false;
@@ -419,7 +425,8 @@ public final class ExtensionPlatform {
                 // Full rollback to the pre-commit baseline, reject only the failing session(s), then
                 // retry the remaining addons from a clean state so earlier commits never leak.
                 this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
-                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline, contributionBaseline);
+                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline, contributionBaseline,
+                        creatureSpeciesBaseline, creatureCapabilityBaseline, creatureAdapterBaseline);
                 for (String failedId : roundFailed) {
                     rejected.add(failedId);
                     candidate.remove(failedId);
@@ -432,7 +439,8 @@ public final class ExtensionPlatform {
             committed = false;
             try {
                 this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
-                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline, contributionBaseline);
+                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline, contributionBaseline,
+                        creatureSpeciesBaseline, creatureCapabilityBaseline, creatureAdapterBaseline);
             }
             catch (Throwable rollbackError) {
                 this.diagnostics.error("ROLLBACK_FAILED", "platform", rollbackError.getClass().getSimpleName() + ": " + rollbackError.getMessage());
@@ -446,7 +454,8 @@ public final class ExtensionPlatform {
         if (!committed) {
             try {
                 this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
-                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline, contributionBaseline);
+                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline, contributionBaseline,
+                        creatureSpeciesBaseline, creatureCapabilityBaseline, creatureAdapterBaseline);
             }
             catch (Throwable rollbackError) {
                 this.diagnostics.error("ROLLBACK_FAILED", "platform", rollbackError.getClass().getSimpleName() + ": " + rollbackError.getMessage());
@@ -511,6 +520,9 @@ public final class ExtensionPlatform {
                 ExtensionPlatform.putCount(counts, "species_ability_adapter", session.abilityAdapters.size());
                 ExtensionPlatform.putCount(counts, "appearance_trait", session.appearanceTraits.size());
                 ExtensionPlatform.putCount(counts, "species_adapter", session.appearanceAdapters.size());
+                ExtensionPlatform.putCount(counts, "creature_species", session.creatureSpeciesStaged.size());
+                ExtensionPlatform.putCount(counts, "creature_capability", session.creatureCapabilitiesStaged.size());
+                ExtensionPlatform.putCount(counts, "creature_adapter", session.creatureAdaptersStaged.size());
                 ExtensionPlatform.putCount(counts, "phenotype_contributor", session.phenotypeContributors.size());
             }
             ArrayList<String> codes = new ArrayList<String>();
@@ -540,7 +552,10 @@ public final class ExtensionPlatform {
             com.genecore.foundation.extension.ExtensionRegistry.Snapshot extensionBaseline,
             com.genecore.foundation.adaptation.SpeciesAdapterRegistry.Snapshot speciesAdapterBaseline,
             PhenotypeRegistries.Snapshot phenotypeBaseline,
-            ContributionRegistry.Snapshot contributionBaseline) {
+            ContributionRegistry.Snapshot contributionBaseline,
+            com.genecore.foundation.adaptation.CreatureSpeciesRegistry.Snapshot creatureSpeciesBaseline,
+            com.genecore.foundation.adaptation.CreatureCapabilityRegistry.Snapshot creatureCapabilityBaseline,
+            com.genecore.foundation.adaptation.CreatureAdapterRegistry.Snapshot creatureAdapterBaseline) {
         GeneRegistry.restoreState(geneBaseline);
         this.registries.restoreState(registriesBaseline);
         this.dataRuntime.restoreState(dataBaseline);
@@ -550,6 +565,9 @@ public final class ExtensionPlatform {
         com.genecore.foundation.adaptation.SpeciesAdapterRegistry.restoreState(speciesAdapterBaseline);
         PhenotypeRegistries.restoreState(phenotypeBaseline);
         ContributionRegistry.restoreState(contributionBaseline);
+        com.genecore.foundation.adaptation.CreatureSpeciesRegistry.restoreState(creatureSpeciesBaseline);
+        com.genecore.foundation.adaptation.CreatureCapabilityRegistry.restoreState(creatureCapabilityBaseline);
+        com.genecore.foundation.adaptation.CreatureAdapterRegistry.restoreState(creatureAdapterBaseline);
         PhenotypeResolver.clearCache();
     }
 
@@ -990,6 +1008,9 @@ public final class ExtensionPlatform {
         com.genecore.foundation.adaptation.SpeciesAdapterRegistry.reset();
         GeneRegistry.resetExtensions();
         PhenotypeRegistries.resetExtensionsForTesting();
+        com.genecore.foundation.adaptation.CreatureSpeciesRegistry.resetExtensionsForTesting();
+        com.genecore.foundation.adaptation.CreatureCapabilityRegistry.resetExtensionsForTesting();
+        com.genecore.foundation.adaptation.CreatureAdapterRegistry.resetExtensionsForTesting();
         ContributionRegistry.reset();
         PhenotypeResolver.clearCache();
         this.frozen = false;
