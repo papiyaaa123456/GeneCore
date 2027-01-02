@@ -196,6 +196,37 @@ public final class GeneCoreApi {
         return com.genecore.extension.OverrideRegistry.conflicts();
     }
 
+    /** Stage 05: deterministic conflict report for one mechanic point. */
+    public static List<com.genecore.extension.OverrideRegistry.MechanicConflict> mechanicConflicts(
+            MechanicPoint point) {
+        return com.genecore.extension.OverrideRegistry.conflicts(point);
+    }
+
+    /** Stage 05: every registered controller/wrapper for a point with live state and source. */
+    public static List<MechanicControllerInfo> mechanicControllers(MechanicPoint point) {
+        return com.genecore.extension.OverrideRegistry.controllers(point);
+    }
+
+    /** Stage 05: the current effective controller (TAKEOVER winner, else REPLACE, else top participant). */
+    public static java.util.Optional<MechanicControllerInfo> mechanicController(MechanicPoint point) {
+        return com.genecore.extension.OverrideRegistry.controller(point);
+    }
+
+    /** Stage 05: recent execution trace steps across points (bounded, oldest first). */
+    public static List<MechanicTraceStep> mechanicTrace() {
+        return com.genecore.extension.OverrideRegistry.traceSteps();
+    }
+
+    /** Stage 05: bounded mechanic diagnostics (registration errors, conflict resolutions, hook failures). */
+    public static List<MechanicDiagnostic> mechanicDiagnostics() {
+        return com.genecore.extension.OverrideRegistry.diagnostics();
+    }
+
+    /** Stage 05: how many times a compiled mechanic snapshot was rebuilt (performance diagnostics). */
+    public static long mechanicCompilationCount() {
+        return com.genecore.extension.OverrideRegistry.compilationCount();
+    }
+
     /** Stage 03: public gene-registry mutation hooks for diagnostics/tests. */
     public static boolean geneIsPresent(String geneId) {
         return com.genecore.foundation.gene.GeneRegistry.get(geneId) != null;

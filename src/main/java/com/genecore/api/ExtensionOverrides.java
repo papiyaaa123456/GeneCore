@@ -100,15 +100,30 @@ public interface ExtensionOverrides {
 
     /**
      * Registers a typed mechanism control with an optional fallback hook. Modes follow
-     * {@link ExtensionMode}: APPEND/MODIFY/REPLACE/TAKEOVER/CANCEL/DISABLE/FALLBACK.
+     * {@link ExtensionMode}: APPEND/MODIFY/REPLACE/TAKEOVER/CANCEL/DISABLE/WRAP/FALLBACK.
      */
     default boolean control(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
             MechanicHook hook, MechanicHook fallback) {
+        return this.control(descriptor, point, mode, MechanicControlOptions.defaults(), hook, fallback);
+    }
+
+    /**
+     * Stage 05 typed control with explicit contribution priority, dependencies, conflicts, explicit
+     * replacement relation, conflict policy and failure policy.
+     */
+    default boolean control(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
+            MechanicControlOptions options, MechanicHook hook, MechanicHook fallback) {
         return false;
     }
 
     /** Registers a deterministic before/after wrapper for a mechanism point. */
     default boolean wrap(ExtensionDescriptor descriptor, MechanicPoint point, MechanicWrapper wrapper) {
+        return this.wrap(descriptor, point, MechanicControlOptions.defaults(), wrapper);
+    }
+
+    /** Stage 05 wrapper registration with explicit contribution priority/dependency options. */
+    default boolean wrap(ExtensionDescriptor descriptor, MechanicPoint point, MechanicControlOptions options,
+            MechanicWrapper wrapper) {
         return false;
     }
 

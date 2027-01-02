@@ -5,16 +5,28 @@ import com.genecore.api.ExtensionMode;
 import com.genecore.api.ExtensionReplacementPolicy;
 import com.genecore.api.ExtensionOverrides;
 import com.genecore.api.MechanicContext;
+import com.genecore.api.MechanicControlOptions;
+import com.genecore.api.MechanicControlState;
+import com.genecore.api.MechanicControllerInfo;
 import com.genecore.api.MechanicDecision;
+import com.genecore.api.MechanicDiagnostic;
 import com.genecore.api.MechanicHook;
 import com.genecore.api.MechanicOutcome;
 import com.genecore.api.MechanicPoint;
 import com.genecore.api.MechanicResult;
+import com.genecore.api.MechanicStatus;
+import com.genecore.api.MechanicTraceStep;
 import com.genecore.api.MechanicWrapper;
 import com.genecore.api.TextureTarget;
 import com.genecore.foundation.expression.ExpressionCache;
 import com.genecore.foundation.extension.ContributionRegistry;
 import com.genecore.foundation.extension.ExtensionRegistry;
+import com.genecore.foundation.mechanic.MechanicCompiler;
+import com.genecore.foundation.mechanic.MechanicConflictDetail;
+import com.genecore.foundation.mechanic.MechanicContribution;
+import com.genecore.foundation.mechanic.MechanicPipeline;
+import com.genecore.foundation.mechanic.MechanicSuppressed;
+import com.genecore.foundation.mechanic.MechanicWrapperBinding;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -23,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * Runtime registry behind {@link ExtensionOverrides}. Pure Java so all override rules can be
@@ -42,10 +55,21 @@ public final class OverrideRegistry {
     private static final Map<String, List<DescriptionEntry>> DESCRIPTIONS = new HashMap<>();
     private static final Map<MechanicPoint, List<MechanicEntry>> MECHANICS = new EnumMap<>(MechanicPoint.class);
     private static final Map<MechanicPoint, List<WrapperEntry>> WRAPPERS = new EnumMap<>(MechanicPoint.class);
+    private static final Map<MechanicPoint, CompiledPoint> COMPILED = new EnumMap<>(MechanicPoint.class);
     private static final java.util.ArrayDeque<MechanicTrace> TRACE = new java.util.ArrayDeque<>();
+    private static final java.util.ArrayDeque<MechanicTraceStep> TRACE_STEPS = new java.util.ArrayDeque<>();
+    private static final java.util.ArrayDeque<MechanicDiagnostic> DIAGNOSTICS = new java.util.ArrayDeque<>();
     private static final int TRACE_LIMIT = 256;
+    private static final int DIAGNOSTIC_LIMIT = 128;
+    private static final AtomicLong DIAGNOSTIC_SEQUENCE = new AtomicLong();
+    private static long compiledCount;
+    private static long compiledBuildNanos;
     private static int hookErrors;
     private static long mechanicVersion = 1L;
+
+    private record CompiledPoint(long mechanicVersion, long contributionVersion, long extensionVersion,
+            MechanicCompiler.CompiledPoint compiled) {
+    }
 
     static {
         ContributionRegistry.registerCleanupHook(OverrideRegistry::removeExtension);
@@ -82,20 +106,34 @@ public final class OverrideRegistry {
      */
     public record MechanicEntry(String owner, int order, long sequence, String hookId, int priority,
             boolean replacesDefault, MechanicHook hook, String extensionId, ExtensionMode mode,
-            MechanicHook fallback, boolean structured, String contributionId) {
+            MechanicHook fallback, boolean structured, String contributionId, MechanicControlOptions options) {
+        public MechanicEntry(String owner, int order, long sequence, String hookId, int priority,
+                boolean replacesDefault, MechanicHook hook, String extensionId, ExtensionMode mode,
+                MechanicHook fallback, boolean structured, String contributionId) {
+            this(owner, order, sequence, hookId, priority, replacesDefault, hook, extensionId, mode,
+                    fallback, structured, contributionId, MechanicControlOptions.defaults());
+        }
+
         public MechanicEntry(String owner, int order, long sequence, String hookId, int priority,
                 boolean replacesDefault, MechanicHook hook, String extensionId, ExtensionMode mode,
                 MechanicHook fallback, boolean structured) {
             this(owner, order, sequence, hookId, priority, replacesDefault, hook, extensionId, mode,
-                    fallback, structured, "");
+                    fallback, structured, "", MechanicControlOptions.defaults());
         }
     }
 
     public record WrapperEntry(String owner, int order, long sequence, String extensionId, int priority,
-            MechanicWrapper wrapper, String contributionId) {
+            MechanicWrapper wrapper, String contributionId, MechanicControlOptions options) {
+        public WrapperEntry(String owner, int order, long sequence, String extensionId, int priority,
+                MechanicWrapper wrapper, String contributionId) {
+            this(owner, order, sequence, extensionId, priority, wrapper, contributionId,
+                    MechanicControlOptions.defaults());
+        }
+
         public WrapperEntry(String owner, int order, long sequence, String extensionId, int priority,
                 MechanicWrapper wrapper) {
-            this(owner, order, sequence, extensionId, priority, wrapper, "");
+            this(owner, order, sequence, extensionId, priority, wrapper, "",
+                    MechanicControlOptions.defaults());
         }
     }
 
@@ -420,11 +458,25 @@ public final class OverrideRegistry {
      */
     public static synchronized boolean registerControl(ExtensionDescriptor descriptor, int order,
             MechanicPoint point, ExtensionMode mode, MechanicHook hook, MechanicHook fallback) {
+        return registerControl(descriptor, order, point, mode, MechanicControlOptions.defaults(), hook, fallback);
+    }
+
+    public static synchronized boolean registerControl(ExtensionDescriptor descriptor, int order,
+            MechanicPoint point, ExtensionMode mode, MechanicControlOptions options, MechanicHook hook,
+            MechanicHook fallback) {
+        MechanicControlOptions effectiveOptions = options == null ? MechanicControlOptions.defaults() : options;
         if (descriptor == null || point == null || mode == null) {
+            recordDiagnostic("INVALID_MECHANIC_CONTROL", point, descriptor == null ? "" : descriptor.extensionId(),
+                    "descriptor, mechanic point and mode are required");
+            return false;
+        }
+        if (!validOptions(descriptor, effectiveOptions)) {
             return false;
         }
         if (descriptor.replacementPolicy() == ExtensionReplacementPolicy.ADDITIVE_ONLY
                 && !mode.isAdditiveOnly()) {
+            recordDiagnostic("EXTENSION_POLICY_DENIED", point, descriptor.extensionId(),
+                    "ADDITIVE_ONLY extension cannot use mode " + mode.id());
             return false;
         }
         boolean hookRequired = mode == ExtensionMode.APPEND || mode == ExtensionMode.MODIFY
@@ -432,12 +484,16 @@ public final class OverrideRegistry {
                 || mode == ExtensionMode.FALLBACK;
         MechanicHook effectiveHook = hook != null ? hook : (mode == ExtensionMode.FALLBACK ? fallback : null);
         if (hookRequired && effectiveHook == null) {
+            recordDiagnostic("INVALID_MECHANIC_CONTROL", point, descriptor.extensionId(),
+                    "mode " + mode.id() + " requires a hook");
             return false;
         }
         List<MechanicEntry> list = MECHANICS.computeIfAbsent(point, ignored -> new ArrayList<>());
+        ArrayList<MechanicEntry> replaced = new ArrayList<>();
         ArrayList<String> stale = new ArrayList<>();
         list.removeIf(existing -> {
             if (existing.structured() && existing.extensionId().equals(descriptor.extensionId())) {
+                replaced.add(existing);
                 if (!existing.contributionId().isEmpty()) {
                     stale.add(existing.contributionId());
                 }
@@ -445,37 +501,61 @@ public final class OverrideRegistry {
             }
             return false;
         });
-        for (String staleId : stale) {
-            ContributionRegistry.uninstallContribution(staleId);
-        }
+        int effectivePriority = effectiveOptions.effectivePriority(descriptor.priority());
         String contributionId = ContributionRegistry.register(descriptor, "mechanic", "mechanic_control",
-                point.id(), descriptor.priority());
+                point.id(), effectivePriority);
         if (contributionId.isEmpty()) {
+            // Auto-declared descriptor failed (for example owner extension was unregistered/uninstalled mid-call):
+            // restore previous entries rather than silently leaving a gap.
+            for (MechanicEntry previous : replaced) {
+                if (!list.contains(previous)) {
+                    list.add(previous);
+                }
+            }
+            list.sort(MECHANIC_COMPARATOR);
             return false;
         }
         MechanicEntry entry = new MechanicEntry(descriptor.ownerModId(), order, SEQUENCE.incrementAndGet(),
-                descriptor.extensionId(), descriptor.priority(), mode == ExtensionMode.REPLACE
+                descriptor.extensionId(), effectivePriority, mode == ExtensionMode.REPLACE
                         || mode == ExtensionMode.TAKEOVER, effectiveHook, descriptor.extensionId(), mode,
-                fallback, true, contributionId);
+                fallback, true, contributionId, effectiveOptions);
         list.add(entry);
         list.sort(MECHANIC_COMPARATOR);
+        for (String staleId : stale) {
+            ContributionRegistry.uninstallContribution(staleId);
+        }
         touchMechanics();
         return true;
     }
 
     public static synchronized boolean registerWrapper(ExtensionDescriptor descriptor, int order,
             MechanicPoint point, MechanicWrapper wrapper) {
+        return registerWrapper(descriptor, order, point, MechanicControlOptions.defaults(), wrapper);
+    }
+
+    public static synchronized boolean registerWrapper(ExtensionDescriptor descriptor, int order,
+            MechanicPoint point, MechanicControlOptions options, MechanicWrapper wrapper) {
+        MechanicControlOptions effectiveOptions = options == null ? MechanicControlOptions.defaults() : options;
         if (descriptor == null || point == null || wrapper == null) {
+            recordDiagnostic("INVALID_MECHANIC_WRAPPER", point, descriptor == null ? "" : descriptor.extensionId(),
+                    "descriptor, mechanic point and wrapper are required");
+            return false;
+        }
+        if (!validOptions(descriptor, effectiveOptions)) {
             return false;
         }
         if (descriptor.replacementPolicy() == ExtensionReplacementPolicy.ADDITIVE_ONLY
                 && !ExtensionMode.WRAP.isAdditiveOnly()) {
+            recordDiagnostic("EXTENSION_POLICY_DENIED", point, descriptor.extensionId(),
+                    "ADDITIVE_ONLY extension cannot register WRAP");
             return false;
         }
         List<WrapperEntry> list = WRAPPERS.computeIfAbsent(point, ignored -> new ArrayList<>());
+        ArrayList<WrapperEntry> replaced = new ArrayList<>();
         ArrayList<String> stale = new ArrayList<>();
         list.removeIf(existing -> {
             if (existing.extensionId().equals(descriptor.extensionId())) {
+                replaced.add(existing);
                 if (!existing.contributionId().isEmpty()) {
                     stale.add(existing.contributionId());
                 }
@@ -483,19 +563,43 @@ public final class OverrideRegistry {
             }
             return false;
         });
-        for (String staleId : stale) {
-            ContributionRegistry.uninstallContribution(staleId);
-        }
+        int effectivePriority = effectiveOptions.effectivePriority(descriptor.priority());
         String contributionId = ContributionRegistry.register(descriptor, "mechanic", "mechanic_wrapper",
-                point.id(), descriptor.priority());
+                point.id(), effectivePriority);
         if (contributionId.isEmpty()) {
+            for (WrapperEntry previous : replaced) {
+                if (!list.contains(previous)) {
+                    list.add(previous);
+                }
+            }
+            list.sort(WRAPPER_COMPARATOR);
             return false;
         }
         WrapperEntry entry = new WrapperEntry(descriptor.ownerModId(), order, SEQUENCE.incrementAndGet(),
-                descriptor.extensionId(), descriptor.priority(), wrapper, contributionId);
+                descriptor.extensionId(), effectivePriority, wrapper, contributionId, effectiveOptions);
         list.add(entry);
         list.sort(WRAPPER_COMPARATOR);
+        for (String staleId : stale) {
+            ContributionRegistry.uninstallContribution(staleId);
+        }
         touchMechanics();
+        return true;
+    }
+
+    private static boolean validOptions(ExtensionDescriptor descriptor, MechanicControlOptions options) {
+        String self = descriptor.extensionId();
+        if (!options.replacesExtensionId().isEmpty() && options.replacesExtensionId().equals(self)) {
+            recordDiagnostic("INVALID_MECHANIC_OPTIONS", null, self, "contribution cannot replace itself");
+            return false;
+        }
+        if (options.dependsOn().contains(self)) {
+            recordDiagnostic("INVALID_MECHANIC_OPTIONS", null, self, "contribution cannot depend on itself");
+            return false;
+        }
+        if (options.conflictsWith().contains(self)) {
+            recordDiagnostic("INVALID_MECHANIC_OPTIONS", null, self, "contribution cannot conflict with itself");
+            return false;
+        }
         return true;
     }
 
@@ -599,7 +703,17 @@ public final class OverrideRegistry {
 
     private static void touchMechanics() {
         mechanicVersion++;
+        COMPILED.clear();
         ExpressionCache.shared().clear();
+    }
+
+    private static synchronized void recordDiagnostic(String code, MechanicPoint point, String extensionId,
+            String detail) {
+        DIAGNOSTICS.addLast(new MechanicDiagnostic(code, point, extensionId, detail,
+                DIAGNOSTIC_SEQUENCE.incrementAndGet()));
+        while (DIAGNOSTICS.size() > DIAGNOSTIC_LIMIT) {
+            DIAGNOSTICS.removeFirst();
+        }
     }
 
     /** Called when an extension is enabled/disabled/uninstalled outside this registry. */
@@ -612,8 +726,13 @@ public final class OverrideRegistry {
         DESCRIPTIONS.clear();
         MECHANICS.clear();
         WRAPPERS.clear();
+        COMPILED.clear();
         TRACE.clear();
+        TRACE_STEPS.clear();
+        DIAGNOSTICS.clear();
         SEQUENCE.set(0L);
+        compiledCount = 0L;
+        compiledBuildNanos = 0L;
         hookErrors = 0;
         touchMechanics();
     }
@@ -625,6 +744,8 @@ public final class OverrideRegistry {
         private final Map<MechanicPoint, List<MechanicEntry>> mechanics;
         private final Map<MechanicPoint, List<WrapperEntry>> wrappers;
         private final List<MechanicTrace> trace;
+        private final List<MechanicTraceStep> traceSteps;
+        private final List<MechanicDiagnostic> diagnostics;
         private final int hookErrors;
         private final long mechanicVersion;
         private final long sequence;
@@ -632,7 +753,8 @@ public final class OverrideRegistry {
 
         private Snapshot(Map<TextureTarget, Map<String, List<TextureEntry>>> textures,
                 Map<String, List<DescriptionEntry>> descriptions, Map<MechanicPoint, List<MechanicEntry>> mechanics,
-                Map<MechanicPoint, List<WrapperEntry>> wrappers, List<MechanicTrace> trace, int hookErrors,
+                Map<MechanicPoint, List<WrapperEntry>> wrappers, List<MechanicTrace> trace,
+                List<MechanicTraceStep> traceSteps, List<MechanicDiagnostic> diagnostics, int hookErrors,
                 long mechanicVersion, long sequence, long externalOrderSequence) {
             this.textures = new EnumMap<>(TextureTarget.class);
             for (Map.Entry<TextureTarget, Map<String, List<TextureEntry>>> entry : textures.entrySet()) {
@@ -655,6 +777,8 @@ public final class OverrideRegistry {
                 this.wrappers.put(entry.getKey(), new ArrayList<>(entry.getValue()));
             }
             this.trace = new ArrayList<>(trace);
+            this.traceSteps = new ArrayList<>(traceSteps);
+            this.diagnostics = new ArrayList<>(diagnostics);
             this.hookErrors = hookErrors;
             this.mechanicVersion = mechanicVersion;
             this.sequence = sequence;
@@ -663,8 +787,9 @@ public final class OverrideRegistry {
     }
 
     static synchronized Snapshot snapshotState() {
-        return new Snapshot(TEXTURES, DESCRIPTIONS, MECHANICS, WRAPPERS, List.copyOf(TRACE), hookErrors,
-                mechanicVersion, SEQUENCE.get(), EXTERNAL_ORDER_SEQUENCE.get());
+        return new Snapshot(TEXTURES, DESCRIPTIONS, MECHANICS, WRAPPERS, List.copyOf(TRACE),
+                List.copyOf(TRACE_STEPS), List.copyOf(DIAGNOSTICS), hookErrors, mechanicVersion,
+                SEQUENCE.get(), EXTERNAL_ORDER_SEQUENCE.get());
     }
 
     static synchronized void restoreState(Snapshot snapshot) {
@@ -691,8 +816,13 @@ public final class OverrideRegistry {
         for (Map.Entry<MechanicPoint, List<WrapperEntry>> entry : snapshot.wrappers.entrySet()) {
             WRAPPERS.put(entry.getKey(), new ArrayList<>(entry.getValue()));
         }
+        COMPILED.clear();
         TRACE.clear();
         TRACE.addAll(snapshot.trace);
+        TRACE_STEPS.clear();
+        TRACE_STEPS.addAll(snapshot.traceSteps);
+        DIAGNOSTICS.clear();
+        DIAGNOSTICS.addAll(snapshot.diagnostics);
         hookErrors = snapshot.hookErrors;
         mechanicVersion = snapshot.mechanicVersion;
         SEQUENCE.set(snapshot.sequence);
@@ -788,280 +918,290 @@ public final class OverrideRegistry {
     }
 
     /**
-     * Runs the unified mechanism pipeline. Legacy entries keep their exact historical semantics;
-     * structured entries follow {@link ExtensionMode} rules and deterministic ordering.
+     * Stage 05: runs the unified mechanic pipeline with an already-computed original value.
+     * Eager callers keep their historical {@code baseValue} contract; the pipeline still records
+     * whether the original/default result participates in the final outcome.
      */
     public static MechanicOutcome runMechanic(MechanicPoint point, String targetId, Map<String, Object> data,
             Object baseValue) {
         if (point == null) {
             return new MechanicOutcome(MechanicDecision.PASS, baseValue);
         }
-        List<MechanicEntry> allEntries;
-        List<WrapperEntry> wrappers;
-        synchronized (OverrideRegistry.class) {
-            List<MechanicEntry> registered = MECHANICS.get(point);
-            allEntries = registered == null || registered.isEmpty() ? List.of() : List.copyOf(registered);
-            List<WrapperEntry> registeredWrappers = WRAPPERS.get(point);
-            wrappers = registeredWrappers == null || registeredWrappers.isEmpty()
-                    ? List.of() : List.copyOf(registeredWrappers);
-        }
-        List<MechanicEntry> entries = new ArrayList<>();
-        List<MechanicEntry> fallbacks = new ArrayList<>();
-        List<MechanicEntry> disableEntries = new ArrayList<>();
-        for (MechanicEntry entry : allEntries) {
-            if (!active(entry)) {
-                continue;
-            }
-            if (entry.mode() == ExtensionMode.FALLBACK) {
-                fallbacks.add(entry);
-            } else if (entry.mode() == ExtensionMode.DISABLE || entry.mode() == ExtensionMode.CANCEL) {
-                disableEntries.add(entry);
-            } else {
-                entries.add(entry);
-            }
-        }
-        List<WrapperEntry> activeWrappers = new ArrayList<>();
-        for (WrapperEntry wrapper : wrappers) {
-            if (active(wrapper)) {
-                activeWrappers.add(wrapper);
-            }
-        }
-        MechanicContext context = new MechanicContext(point, targetId, data, baseValue);
-        // DISABLE/CANCEL entries are evaluated first in priority order. A null hook is an
-        // unconditional kill switch; a supplied hook acts as a predicate.
-        for (MechanicEntry entry : disableEntries) {
-            try {
-                if (entry.hook() == null) {
-                    trace(entry, point, targetId, "CANCEL", entry.mode().id());
-                    return new MechanicOutcome(MechanicDecision.CANCEL, null);
-                }
-                MechanicResult result = entry.hook().apply(context);
-                if (result != null && result.decision() == MechanicDecision.CANCEL) {
-                    trace(entry, point, targetId, "CANCEL", entry.mode().id());
-                    return new MechanicOutcome(MechanicDecision.CANCEL, null);
-                }
-                if (result != null && result.decision() == MechanicDecision.REPLACE) {
-                    Object value = result.value() != null ? result.value() : context.value();
-                    trace(entry, point, targetId, "REPLACE", entry.mode().id());
-                    return new MechanicOutcome(MechanicDecision.REPLACE, value);
-                }
-                if (result != null) {
-                    trace(entry, point, targetId, "PASS", entry.mode().id());
-                }
-            } catch (RuntimeException ex) {
-                synchronized (OverrideRegistry.class) {
-                    hookErrors++;
-                }
-                trace(entry, point, targetId, "ERROR", ex.getClass().getSimpleName() + ": " + ex.getMessage());
-            }
-        }
-        // Wrapper before phase (highest priority outermost).
-        for (WrapperEntry wrapper : activeWrappers) {
-            try {
-                MechanicResult before = wrapper.wrapper().before(context);
-                if (before != null && before.decision() == MechanicDecision.CANCEL) {
-                    traceWrapper(wrapper, point, targetId, "WRAP_CANCEL", "before");
-                    return new MechanicOutcome(MechanicDecision.CANCEL, null);
-                }
-                if (before != null && before.decision() == MechanicDecision.REPLACE) {
-                    context.setValue(before.value() != null ? before.value() : context.value());
-                    traceWrapper(wrapper, point, targetId, "WRAP_BEFORE_REPLACE", "");
-                } else if (before != null) {
-                    traceWrapper(wrapper, point, targetId, "WRAP_BEFORE_PASS", "");
-                }
-            } catch (RuntimeException ex) {
-                synchronized (OverrideRegistry.class) {
-                    hookErrors++;
-                }
-                traceWrapper(wrapper, point, targetId, "ERROR", ex.getClass().getSimpleName() + ": " + ex.getMessage());
-            }
-        }
-        boolean hadError = false;
-        boolean terminal = false;
-        MechanicOutcome resultOutcome = null;
-        for (MechanicEntry entry : entries) {
-            MechanicResult result;
-            try {
-                result = entry.hook() == null ? MechanicResult.pass() : entry.hook().apply(context);
-            } catch (RuntimeException ex) {
-                synchronized (OverrideRegistry.class) {
-                    hookErrors++;
-                }
-                trace(entry, point, targetId, "ERROR", ex.getClass().getSimpleName() + ": " + ex.getMessage());
-                hadError = true;
-                if (entry.fallback() != null && entry.mode() != ExtensionMode.FALLBACK) {
-                    try {
-                        MechanicResult fallbackResult = entry.fallback().apply(context);
-                        if (fallbackResult != null && fallbackResult.decision() == MechanicDecision.CANCEL) {
-                            trace(entry, point, targetId, "FALLBACK_CANCEL", "inline-fallback");
-                            resultOutcome = new MechanicOutcome(MechanicDecision.CANCEL, null);
-                            terminal = true;
-                            break;
-                        }
-                        if (fallbackResult != null && fallbackResult.decision() == MechanicDecision.REPLACE) {
-                            context.setValue(fallbackResult.value() != null ? fallbackResult.value() : context.value());
-                            trace(entry, point, targetId, "FALLBACK_REPLACE", "inline-fallback");
-                            resultOutcome = new MechanicOutcome(MechanicDecision.REPLACE, context.value());
-                            terminal = true;
-                            break;
-                        }
-                    } catch (RuntimeException fallbackError) {
-                        synchronized (OverrideRegistry.class) {
-                            hookErrors++;
-                        }
-                        trace(entry, point, targetId, "ERROR", "inline-fallback: "
-                                + fallbackError.getClass().getSimpleName() + ": " + fallbackError.getMessage());
-                    }
-                }
-                continue;
-            }
-            if (result == null) {
-                result = MechanicResult.pass();
-            }
-            MechanicDecision decision = result.decision();
-            ExtensionMode mode = entry.mode() == null ? ExtensionMode.APPEND : entry.mode();
-            if (decision == MechanicDecision.CANCEL) {
-                trace(entry, point, targetId, "CANCEL", mode.id());
-                resultOutcome = new MechanicOutcome(MechanicDecision.CANCEL, null);
-                terminal = true;
-                break;
-            }
-            switch (mode) {
-                case MODIFY -> {
-                    if (decision == MechanicDecision.REPLACE) {
-                        context.setValue(result.value() != null ? result.value() : context.value());
-                    }
-                    trace(entry, point, targetId, decision == MechanicDecision.REPLACE ? "MODIFY" : "PASS", mode.id());
-                }
-                case REPLACE, TAKEOVER -> {
-                    if (decision == MechanicDecision.REPLACE && result.value() != null) {
-                        context.setValue(result.value());
-                    }
-                    trace(entry, point, targetId, mode == ExtensionMode.TAKEOVER ? "TAKEOVER" : "REPLACE", mode.id());
-                    resultOutcome = new MechanicOutcome(MechanicDecision.REPLACE, context.value());
-                    terminal = true;
-                    break;
-                }
-                case APPEND -> {
-                    if (decision == MechanicDecision.REPLACE) {
-                        context.setValue(result.value() != null ? result.value() : context.value());
-                        trace(entry, point, targetId, "REPLACE", mode.id());
-                        resultOutcome = new MechanicOutcome(MechanicDecision.REPLACE, context.value());
-                        terminal = true;
-                    } else {
-                        trace(entry, point, targetId, "PASS", mode.id());
-                    }
-                }
-                default -> {
-                    if (decision == MechanicDecision.REPLACE) {
-                        context.setValue(result.value() != null ? result.value() : context.value());
-                        trace(entry, point, targetId, "REPLACE", mode.id());
-                        resultOutcome = new MechanicOutcome(MechanicDecision.REPLACE, context.value());
-                        terminal = true;
-                    } else {
-                        trace(entry, point, targetId, "PASS", mode.id());
-                    }
-                }
-            }
-            if (terminal) {
-                break;
-            }
-        }
-        if (resultOutcome == null) {
-            if (hadError) {
-                for (MechanicEntry fallback : fallbacks) {
-                    try {
-                        MechanicResult result = fallback.hook() == null ? null : fallback.hook().apply(context);
-                        if (result == null) {
-                            continue;
-                        }
-                        if (result.decision() == MechanicDecision.CANCEL) {
-                            trace(fallback, point, targetId, "FALLBACK_CANCEL", "fallback");
-                            resultOutcome = new MechanicOutcome(MechanicDecision.CANCEL, null);
-                            break;
-                        }
-                        if (result.decision() == MechanicDecision.REPLACE) {
-                            context.setValue(result.value() != null ? result.value() : context.value());
-                            trace(fallback, point, targetId, "FALLBACK", "fallback");
-                            resultOutcome = new MechanicOutcome(MechanicDecision.REPLACE, context.value());
-                            break;
-                        }
-                        trace(fallback, point, targetId, "FALLBACK_PASS", "fallback");
-                    } catch (RuntimeException ex) {
-                        synchronized (OverrideRegistry.class) {
-                            hookErrors++;
-                        }
-                        trace(fallback, point, targetId, "ERROR", "fallback: "
-                                + ex.getClass().getSimpleName() + ": " + ex.getMessage());
-                    }
-                }
-            }
-            if (resultOutcome == null) {
-                resultOutcome = new MechanicOutcome(MechanicDecision.PASS, context.value());
-            }
-        }
-        // Wrapper after phase in reverse order (onion model).
-        Object finalValue = resultOutcome.value();
-        for (int i = activeWrappers.size() - 1; i >= 0; i--) {
-            WrapperEntry wrapper = activeWrappers.get(i);
-            try {
-                finalValue = wrapper.wrapper().after(context, finalValue);
-                traceWrapper(wrapper, point, targetId, "WRAP_AFTER", "");
-            } catch (RuntimeException ex) {
-                synchronized (OverrideRegistry.class) {
-                    hookErrors++;
-                }
-                traceWrapper(wrapper, point, targetId, "ERROR", ex.getClass().getSimpleName() + ": " + ex.getMessage());
-            }
-        }
-        if (resultOutcome.cancelled()) {
-            return resultOutcome;
-        }
-        return new MechanicOutcome(resultOutcome.decision(), finalValue);
+        return execute(point, targetId, data, baseValue, false, null);
     }
 
-    /** Deterministic conflict report for structured entries claiming the same point. */
-    public static synchronized List<MechanicConflict> conflicts() {
+    /**
+     * Stage 05: lazy original-implementation overload. The supplier is invoked only when the
+     * original/default path is actually needed (not for successful TAKEOVER/REPLACE/CANCEL/DISABLE).
+     */
+    public static MechanicOutcome runMechanicLazy(MechanicPoint point, String targetId,
+            Map<String, Object> data, Supplier<Object> originalImplementation) {
+        if (point == null) {
+            Object value = null;
+            if (originalImplementation != null) {
+                value = originalImplementation.get();
+            }
+            return new MechanicOutcome(MechanicDecision.PASS, value);
+        }
+        return execute(point, targetId, data, null, true, originalImplementation);
+    }
+
+    private static MechanicOutcome execute(MechanicPoint point, String targetId, Map<String, Object> data,
+            Object baseValue, boolean lazyOriginal, Supplier<Object> originalImplementation) {
+        CompiledPoint compiledPoint = compiled(point);
+        MechanicOutcome outcome = MechanicPipeline.execute(point, targetId, data, baseValue, lazyOriginal,
+                originalImplementation, compiledPoint.compiled());
+        appendTrace(outcome.trace());
+        return outcome;
+    }
+
+    private static CompiledPoint compiled(MechanicPoint point) {
+        synchronized (OverrideRegistry.class) {
+            long mv = mechanicVersion;
+            long cv = ContributionRegistry.version();
+            long ev = ExtensionRegistry.version();
+            CompiledPoint cached = COMPILED.get(point);
+            if (cached != null && cached.mechanicVersion() == mv
+                    && cached.contributionVersion() == cv && cached.extensionVersion() == ev) {
+                return cached;
+            }
+            long start = System.nanoTime();
+            ArrayList<MechanicContribution> activeContributions = new ArrayList<>();
+            List<MechanicEntry> registered = MECHANICS.get(point);
+            if (registered != null) {
+                for (MechanicEntry entry : registered) {
+                    if (active(entry)) {
+                        activeContributions.add(toContribution(entry));
+                    }
+                }
+            }
+            ArrayList<MechanicWrapperBinding> activeWrappers = new ArrayList<>();
+            List<WrapperEntry> registeredWrappers = WRAPPERS.get(point);
+            if (registeredWrappers != null) {
+                for (WrapperEntry wrapper : registeredWrappers) {
+                    if (active(wrapper)) {
+                        activeWrappers.add(toWrapper(wrapper));
+                    }
+                }
+            }
+            MechanicCompiler.CompiledPoint compiled = MechanicCompiler.compile(point, activeContributions,
+                    activeWrappers, ExtensionRegistry::isActive);
+            CompiledPoint built = new CompiledPoint(mv, cv, ev, compiled);
+            COMPILED.put(point, built);
+            compiledCount++;
+            compiledBuildNanos += Math.max(0L, System.nanoTime() - start);
+            for (MechanicConflictDetail detail : compiled.conflicts()) {
+                recordDiagnostic("MECHANIC_CONFLICT", point, detail.winnerExtensionId().isEmpty()
+                        ? detail.firstExtensionId() : detail.winnerExtensionId(),
+                        detail.firstExtensionId() + "|" + detail.secondExtensionId() + ":" + detail.reason());
+            }
+            return built;
+        }
+    }
+
+    private static MechanicContribution toContribution(MechanicEntry entry) {
+        return new MechanicContribution(entry.extensionId(), entry.owner(), entry.hookId(),
+                entry.mode() == null ? ExtensionMode.APPEND : entry.mode(), entry.priority(), entry.sequence(),
+                !entry.structured(), entry.hook(), entry.fallback(), entry.contributionId(),
+                entry.options() == null ? MechanicControlOptions.defaults() : entry.options());
+    }
+
+    private static MechanicWrapperBinding toWrapper(WrapperEntry entry) {
+        return new MechanicWrapperBinding(entry.extensionId(), entry.owner(), entry.extensionId(), entry.priority(),
+                entry.sequence(), entry.wrapper(), entry.contributionId(),
+                entry.options() == null ? MechanicControlOptions.defaults() : entry.options());
+    }
+
+    private static void appendTrace(List<MechanicTraceStep> steps) {
+        if (steps == null || steps.isEmpty()) {
+            return;
+        }
+        synchronized (OverrideRegistry.class) {
+            int errors = 0;
+            for (MechanicTraceStep step : steps) {
+                TRACE_STEPS.addLast(step);
+                while (TRACE_STEPS.size() > TRACE_LIMIT) {
+                    TRACE_STEPS.removeFirst();
+                }
+                TRACE.addLast(new MechanicTrace(step.point(), step.targetId(),
+                        step.ownerModId().isEmpty() ? step.extensionId() : step.ownerModId(),
+                        step.hookId(), step.status().name(), step.detail()));
+                while (TRACE.size() > TRACE_LIMIT) {
+                    TRACE.removeFirst();
+                }
+                if (step.error()) {
+                    errors++;
+                }
+            }
+            if (errors > 0) {
+                hookErrors += errors;
+            }
+        }
+    }
+
+    /** Recent Stage 05 execution trace steps (oldest first, bounded). */
+    public static synchronized List<MechanicTraceStep> traceSteps() {
+        return List.copyOf(TRACE_STEPS);
+    }
+
+    /** Bounded Stage 05 mechanic diagnostics (registration rejections, conflict resolutions, failures). */
+    public static synchronized List<MechanicDiagnostic> diagnostics() {
+        return List.copyOf(DIAGNOSTICS);
+    }
+
+    public static synchronized long compilationCount() {
+        return compiledCount;
+    }
+
+    public static synchronized long compilationNanos() {
+        return compiledBuildNanos;
+    }
+
+    /** Deterministic conflict report across all points. */
+    public static List<MechanicConflict> conflicts() {
+        return conflicts(null);
+    }
+
+    /** Deterministic conflict report for one point (all points when {@code point == null}). */
+    public static synchronized List<MechanicConflict> conflicts(MechanicPoint point) {
         ArrayList<MechanicConflict> out = new ArrayList<>();
-        for (Map.Entry<MechanicPoint, List<MechanicEntry>> entry : MECHANICS.entrySet()) {
-            List<MechanicEntry> list = entry.getValue();
-            for (int i = 0; i < list.size(); i++) {
-                MechanicEntry a = list.get(i);
-                if (!a.structured() || a.mode() == null || !active(a)) {
-                    continue;
-                }
-                boolean aTerminal = a.mode() == ExtensionMode.REPLACE || a.mode() == ExtensionMode.TAKEOVER
-                        || a.mode() == ExtensionMode.CANCEL || a.mode() == ExtensionMode.DISABLE;
-                if (!aTerminal) {
-                    continue;
-                }
-                for (int j = i + 1; j < list.size(); j++) {
-                    MechanicEntry b = list.get(j);
-                    if (!b.structured() || b.mode() == null || !active(b)) {
-                        continue;
-                    }
-                    boolean bTerminal = b.mode() == ExtensionMode.REPLACE || b.mode() == ExtensionMode.TAKEOVER
-                            || b.mode() == ExtensionMode.CANCEL || b.mode() == ExtensionMode.DISABLE;
-                    if (!bTerminal) {
-                        continue;
-                    }
-                    if (a.extensionId().equals(b.extensionId())) {
-                        continue;
-                    }
-                    if (a.priority() == b.priority()) {
-                        String winner = MECHANIC_COMPARATOR.compare(a, b) <= 0 ? a.extensionId() : b.extensionId();
-                        out.add(new MechanicConflict(entry.getKey(), a.extensionId(), b.extensionId(), winner,
-                                "same_priority_terminal_claim"));
-                    } else if (a.mode() == ExtensionMode.TAKEOVER || b.mode() == ExtensionMode.TAKEOVER) {
-                        String winner = MECHANIC_COMPARATOR.compare(a, b) <= 0 ? a.extensionId() : b.extensionId();
-                        out.add(new MechanicConflict(entry.getKey(), a.extensionId(), b.extensionId(), winner,
-                                "terminal_claim_shadowed"));
-                    }
-                }
+        if (point != null) {
+            for (MechanicConflictDetail detail : compiled(point).compiled().conflicts()) {
+                out.add(toConflict(detail));
+            }
+            return out;
+        }
+        for (MechanicPoint candidate : MECHANICS.keySet()) {
+            for (MechanicConflictDetail detail : compiled(candidate).compiled().conflicts()) {
+                out.add(toConflict(detail));
             }
         }
         return out;
     }
+
+    private static MechanicConflict toConflict(MechanicConflictDetail detail) {
+        return new MechanicConflict(detail.point(), detail.firstExtensionId(), detail.secondExtensionId(),
+                detail.winnerExtensionId(), detail.reason());
+    }
+
+    /** All registered controls and wrappers for a point with their live lifecycle/controller state. */
+    public static synchronized List<MechanicControllerInfo> controllers(MechanicPoint point) {
+        if (point == null) {
+            return List.of();
+        }
+        CompiledPoint compiledPoint = compiled(point);
+        MechanicCompiler.CompiledPoint cp = compiledPoint.compiled();
+        ArrayList<MechanicControllerInfo> out = new ArrayList<>();
+        String takeoverWinner = cp.takeoverWinnerExtensionId();
+        MechanicContribution topController = null;
+        for (MechanicContribution contribution : cp.contributions()) {
+            if (contribution.mode() == ExtensionMode.TAKEOVER) {
+                topController = contribution;
+                break;
+            }
+        }
+        if (topController == null) {
+            for (MechanicContribution contribution : cp.contributions()) {
+                if (contribution.mode() == ExtensionMode.REPLACE) {
+                    topController = contribution;
+                    break;
+                }
+            }
+        }
+        if (topController == null) {
+            for (MechanicContribution contribution : cp.contributions()) {
+                if (contribution.mode() != ExtensionMode.FALLBACK) {
+                    topController = contribution;
+                    break;
+                }
+            }
+        }
+        Map<String, MechanicSuppressed> suppressedByExtension = new LinkedHashMap<>();
+        for (MechanicSuppressed suppressed : cp.suppressed()) {
+            suppressedByExtension.put(suppressed.extensionId() + "#" + suppressed.hookId()
+                    + "#" + suppressed.mode().name(), suppressed);
+        }
+        java.util.HashSet<String> effectiveKeys = new java.util.HashSet<>();
+        for (MechanicContribution contribution : cp.contributions()) {
+            effectiveKeys.add(contribution.extensionId() + "#" + contribution.hookId() + "#" + contribution.mode().name());
+        }
+        List<MechanicEntry> entries = MECHANICS.get(point);
+        if (entries != null) {
+            for (MechanicEntry entry : entries) {
+                String key = entry.extensionId() + "#" + entry.hookId() + "#"
+                        + (entry.mode() == null ? ExtensionMode.APPEND.name() : entry.mode().name());
+                boolean active = active(entry);
+                MechanicControlState state;
+                String detail = "";
+                boolean controller = false;
+                if (!active) {
+                    state = MechanicControlState.DISABLED;
+                    detail = ContributionRegistry.isTracked(entry.contributionId())
+                            ? "contribution_inactive" : "extension_inactive";
+                } else if (suppressedByExtension.containsKey(key)) {
+                    MechanicSuppressed suppressed = suppressedByExtension.get(key);
+                    if (suppressed.reason().startsWith("DEPENDENCY_INACTIVE")) {
+                        state = MechanicControlState.DEPENDENCY_INACTIVE;
+                    } else {
+                        boolean isConflict = suppressed.conflict()
+                                && !suppressed.reason().startsWith("EXPLICIT_REPLACE:");
+                        state = isConflict ? MechanicControlState.CONFLICT : MechanicControlState.SUPPRESSED;
+                    }
+                    detail = suppressed.reason();
+                } else if (effectiveKeys.contains(key)) {
+                    state = MechanicControlState.ACTIVE;
+                    if (topController != null && topController.extensionId().equals(entry.extensionId())
+                            && topController.hookId().equals(entry.hookId())) {
+                        controller = true;
+                        detail = topController.mode().id();
+                    } else if (entry.mode() == ExtensionMode.FALLBACK) {
+                        detail = "fallback_available";
+                    } else {
+                        detail = "participant";
+                    }
+                } else {
+                    state = MechanicControlState.SUPPRESSED;
+                    detail = takeoverWinner.isEmpty() ? "not_effective" : "TAKEOVER_ABSOLUTE:" + takeoverWinner;
+                }
+                out.add(new MechanicControllerInfo(point, entry.extensionId(), entry.owner(), entry.hookId(),
+                        entry.mode(), entry.priority(), entry.sequence(), entry.contributionId(), active,
+                        controller, state, detail));
+            }
+        }
+        List<WrapperEntry> wrappers = WRAPPERS.get(point);
+        if (wrappers != null) {
+            for (WrapperEntry wrapper : wrappers) {
+                boolean active = active(wrapper);
+                MechanicControlState state;
+                String detail;
+                if (!active) {
+                    state = MechanicControlState.DISABLED;
+                    detail = "wrapper_inactive";
+                } else if (!takeoverWinner.isEmpty()) {
+                    state = MechanicControlState.SUPPRESSED;
+                    detail = "TAKEOVER_ABSOLUTE:" + takeoverWinner;
+                } else {
+                    state = MechanicControlState.ACTIVE;
+                    detail = "wrapper";
+                }
+                out.add(new MechanicControllerInfo(point, wrapper.extensionId(), wrapper.owner(),
+                        wrapper.extensionId(), ExtensionMode.WRAP, wrapper.priority(), wrapper.sequence(),
+                        wrapper.contributionId(), active, false, state, detail));
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /** The current effective controller (winner TAKEOVER, else first active REPLACE, else top active participant). */
+    public static synchronized java.util.Optional<MechanicControllerInfo> controller(MechanicPoint point) {
+        for (MechanicControllerInfo info : controllers(point)) {
+            if (info.controller()) {
+                return java.util.Optional.of(info);
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
 
     public static synchronized List<MechanicEntry> entries(MechanicPoint point) {
         List<MechanicEntry> list = MECHANICS.get(point);
@@ -1162,6 +1302,12 @@ public final class OverrideRegistry {
         @Override
         public boolean control(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
                 MechanicHook hook, MechanicHook fallback) {
+            return control(descriptor, point, mode, MechanicControlOptions.defaults(), hook, fallback);
+        }
+
+        @Override
+        public boolean control(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
+                MechanicControlOptions options, MechanicHook hook, MechanicHook fallback) {
             if (descriptor == null || point == null || mode == null) {
                 return false;
             }
@@ -1169,7 +1315,7 @@ public final class OverrideRegistry {
                     && !ExtensionRegistry.register(descriptor)) {
                 return false;
             }
-            boolean ok = registerControl(descriptor, EXTERNAL_ORDER, point, mode, hook, fallback);
+            boolean ok = registerControl(descriptor, EXTERNAL_ORDER, point, mode, options, hook, fallback);
             if (ok) {
                 ExtensionRegistry.markActive(descriptor.extensionId());
             }
@@ -1178,6 +1324,12 @@ public final class OverrideRegistry {
 
         @Override
         public boolean wrap(ExtensionDescriptor descriptor, MechanicPoint point, MechanicWrapper wrapper) {
+            return wrap(descriptor, point, MechanicControlOptions.defaults(), wrapper);
+        }
+
+        @Override
+        public boolean wrap(ExtensionDescriptor descriptor, MechanicPoint point, MechanicControlOptions options,
+                MechanicWrapper wrapper) {
             if (descriptor == null || point == null || wrapper == null) {
                 return false;
             }
@@ -1185,7 +1337,7 @@ public final class OverrideRegistry {
                     && !ExtensionRegistry.register(descriptor)) {
                 return false;
             }
-            boolean ok = registerWrapper(descriptor, EXTERNAL_ORDER, point, wrapper);
+            boolean ok = registerWrapper(descriptor, EXTERNAL_ORDER, point, options, wrapper);
             if (ok) {
                 ExtensionRegistry.markActive(descriptor.extensionId());
             }

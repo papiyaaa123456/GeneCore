@@ -1,57 +1,21 @@
 package com.genecore.api;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
+import com.genecore.foundation.mechanic.ExecutionContext;
 import java.util.Map;
 
-/** Mutable context passed through one {@link MechanicPoint} pipeline run. */
-public final class MechanicContext {
-    private final MechanicPoint point;
-    private final String targetId;
-    private final Map<String, Object> data;
-    private Object value;
-
+/**
+ * Legacy hook-facing context type. Stage 05 enriches it through {@link ExecutionContext}; existing
+ * hooks and addons keep compiling unchanged while new code may use any {@link ExecutionContext}
+ * method on the same instance.
+ */
+public final class MechanicContext extends ExecutionContext {
     public MechanicContext(MechanicPoint point, String targetId, Map<String, Object> data, Object baseValue) {
-        this.point = point;
-        this.targetId = targetId == null ? "" : targetId;
-        this.data = new LinkedHashMap<>();
-        if (data != null) {
-            this.data.putAll(data);
-        }
-        this.value = baseValue;
+        super(point, targetId, data, baseValue);
     }
 
-    public MechanicPoint point() {
-        return this.point;
-    }
-
-    public String targetId() {
-        return this.targetId;
-    }
-
-    /** Mutable context data; hooks may add or change entries for later hooks. */
-    public Map<String, Object> data() {
-        return this.data;
-    }
-
-    public Object get(String key) {
-        return this.data.get(key);
-    }
-
-    public Object put(String key, Object value) {
-        return this.data.put(key, value);
-    }
-
-    public Object value() {
-        return this.value;
-    }
-
-    /** Updates the working value used when a hook returns PASS or when a replacing hook passes. */
-    public void setValue(Object value) {
-        this.value = value;
-    }
-
-    public Map<String, Object> snapshotData() {
-        return Collections.unmodifiableMap(new LinkedHashMap<>(this.data));
+    /** Host-pipeline constructor for lazy original evaluation. */
+    public MechanicContext(MechanicPoint point, String targetId, Map<String, Object> data, Object baseValue,
+            boolean originalAvailable) {
+        super(point, targetId, data, baseValue, originalAvailable);
     }
 }

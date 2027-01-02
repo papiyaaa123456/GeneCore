@@ -31,6 +31,7 @@ import com.genecore.api.GuidePageSpec;
 import com.genecore.api.InheritanceRuleSpec;
 import com.genecore.api.MachineSpec;
 import com.genecore.api.MechanicHook;
+import com.genecore.api.MechanicControlOptions;
 import com.genecore.api.MechanicPoint;
 import com.genecore.api.OrganSpec;
 import com.genecore.api.ProcessingRecipeSpec;
@@ -175,10 +176,11 @@ implements AddonContext {
     }
 
     record StagedControl(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
-            MechanicHook hook, MechanicHook fallback) {
+            MechanicControlOptions options, MechanicHook hook, MechanicHook fallback) {
     }
 
-    record StagedWrapper(ExtensionDescriptor descriptor, MechanicPoint point, MechanicWrapper wrapper) {
+    record StagedWrapper(ExtensionDescriptor descriptor, MechanicPoint point,
+            MechanicControlOptions options, MechanicWrapper wrapper) {
     }
 
     record StagedGeneReplacement(ExtensionDescriptor descriptor, GeneSpec replacement) {
@@ -375,12 +377,13 @@ implements AddonContext {
         }
         for (StagedControl entry : this.mechanicControls) {
             if (!OverrideRegistry.registerControl(entry.descriptor(), order, entry.point(), entry.mode(),
-                    entry.hook(), entry.fallback())) {
+                    entry.options(), entry.hook(), entry.fallback())) {
                 throw new IllegalStateException("controlled mechanism rejected: " + entry.point().id());
             }
         }
         for (StagedWrapper entry : this.mechanicWrappers) {
-            if (!OverrideRegistry.registerWrapper(entry.descriptor(), order, entry.point(), entry.wrapper())) {
+            if (!OverrideRegistry.registerWrapper(entry.descriptor(), order, entry.point(), entry.options(),
+                    entry.wrapper())) {
                 throw new IllegalStateException("mechanic wrapper rejected: " + entry.point().id());
             }
         }
@@ -566,6 +569,12 @@ implements AddonContext {
         @Override
         public boolean control(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
                 MechanicHook hook, MechanicHook fallback) {
+            return control(descriptor, point, mode, MechanicControlOptions.defaults(), hook, fallback);
+        }
+
+        @Override
+        public boolean control(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
+                MechanicControlOptions options, MechanicHook hook, MechanicHook fallback) {
             if (!AddonSession.this.checkOpen("typed mechanic control")) {
                 return false;
             }
@@ -578,12 +587,25 @@ implements AddonContext {
             if (!this.validMode(descriptor, mode, hook, fallback)) {
                 return false;
             }
-            AddonSession.this.mechanicControls.add(new StagedControl(descriptor, point, mode, hook, fallback));
+            MechanicControlOptions effective = options == null ? MechanicControlOptions.defaults() : options;
+            if (effective.replacesExtensionId().equals(descriptor.extensionId())
+                    || effective.dependsOn().contains(descriptor.extensionId())
+                    || effective.conflictsWith().contains(descriptor.extensionId())) {
+                return AddonSession.this.reject("INVALID_MECHANIC_OPTIONS",
+                        "mechanic options cannot reference the contribution's own extension id");
+            }
+            AddonSession.this.mechanicControls.add(new StagedControl(descriptor, point, mode, effective, hook, fallback));
             return true;
         }
 
         @Override
         public boolean wrap(ExtensionDescriptor descriptor, MechanicPoint point, MechanicWrapper wrapper) {
+            return wrap(descriptor, point, MechanicControlOptions.defaults(), wrapper);
+        }
+
+        @Override
+        public boolean wrap(ExtensionDescriptor descriptor, MechanicPoint point, MechanicControlOptions options,
+                MechanicWrapper wrapper) {
             if (!AddonSession.this.checkOpen("mechanic wrapper")) {
                 return false;
             }
@@ -598,7 +620,8 @@ implements AddonContext {
                     && !ExtensionMode.WRAP.isAdditiveOnly()) {
                 return AddonSession.this.reject("EXTENSION_POLICY_DENIED", "WRAP is not allowed by policy");
             }
-            AddonSession.this.mechanicWrappers.add(new StagedWrapper(descriptor, point, wrapper));
+            MechanicControlOptions effective = options == null ? MechanicControlOptions.defaults() : options;
+            AddonSession.this.mechanicWrappers.add(new StagedWrapper(descriptor, point, effective, wrapper));
             return true;
         }
 

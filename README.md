@@ -51,7 +51,7 @@ $env:GRADLE_USER_HOME = 'D:\mcdev\gradle-home'
   stage19LogicTest stage21LogicTest stage21SampleTubeLogicTest stage22LogicTest stage22ExampleAddonRun `
   stage22P2LogicTest stage26LogicTest stage27LogicTest stage28LogicTest stage29LogicTest stage30LogicTest `
   stage31LogicTest stage32LogicTest stage33LogicTest stage34LogicTest stage35LogicTest stage37LogicTest `
-  stage38LogicTest stage39LogicTest stage02LogicTest stage03LogicTest stage04LogicTest --offline --console=plain
+  stage38LogicTest stage39LogicTest stage02LogicTest stage03LogicTest stage04LogicTest stage05LogicTest --offline --console=plain
 
 # GameTest（真实 Minecraft 服务端事件）
 .\gradlew.bat runGameTestServer --offline --console=plain
@@ -71,6 +71,7 @@ python tools\p2_consolidation_check.py
 - 新增统一物种适配 `SpeciesAdapterSpec`/`SpeciesAdapterRegistry`，支持多个附属合并能力并接入第三方生物默认遗传档案与成长支持；`BehaviorSpec` 接入服务端节流（1 Hz）调度。
 - 保留 Stage 01/02 的复杂表达条件系统暂缓、运行时器官系统暂缓、替代表达/取消机制替换能力与 GPL-3.0-only 许可证。
 - Stage 04 统一扩展生命周期与贡献管理：新增 `ContributionRegistry` 贡献账本（记录 `ownerModId/extensionId/contributionId/targetSystem/contributionType/priority/registrationSequence/enabledState/replacementPolicy`）；依赖禁用支持 `REJECT`/`CASCADE` 策略，重启用按拓扑顺序恢复；纹理/描述覆盖改为候选列表并过滤禁用扩展后重新选取；能力执行器覆盖按贡献状态过滤并恢复默认执行器；基因替换/补丁/禁用/效果改为可逆贡献层，单独禁用不会擦除其他附属修改；`enableGene` 与 `resetExtensions` 正确递增版本并清理表达/表型缓存；卸载通过清理钩子物理移除机制钩子、包装器、纹理/描述、基因层、能力/表型注册、物种/外观适配器、内容目录、配置与数据类型中的贡献，同 ID 重新注册不会复活旧资源。该阶段仅完成生命周期与资源管理，不代表所有子系统已完成完整开放架构。
+- Stage 05 统一机制控制系统：所有 16 个 `MechanicPoint` 的真实调用点统一经过 `OverrideRegistry → MechanicCompiler → MechanicPipeline` 执行管线；完整区分 `APPEND / MODIFY / REPLACE / TAKEOVER / CANCEL / DISABLE / WRAP / FALLBACK` 八种语义（`TAKEOVER` 绝对独占并压制其他贡献与包装器，`REPLACE` 仍允许高优先级贡献和 WRAP 参与）；新增 `ExecutionContext`、`MechanicOutcome` 的 `MechanicStatus` 状态/执行者/修改来源/回退/错误/完整轨迹、`MechanicControlOptions`（贡献优先级、依赖门控、显式冲突策略、显式替换、失败策略）、懒原实现 `mechanicLazy()`、递归重入保护、按版本缓存的不可变编译快照、控制器/轨迹/诊断查询 API 与 `stage05LogicTest`（319 项检查）。该阶段只完成机制控制基础设施，不代表通用生物适配、机器/世界生成等系统已全部开放。
 
 ## 许可证
 
