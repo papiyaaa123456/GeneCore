@@ -66,6 +66,7 @@ public final class AbilityExecutionRegistry {
     static {
         BuiltinAbilityExecutors.registerAll();
         ContributionRegistry.registerCleanupHook(AbilityExecutionRegistry::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(AbilityExecutionRegistry::removeContribution);
         ContributionRegistry.registerChangeListener(AbilityExecutionRegistry::bumpVersion);
     }
 
@@ -114,6 +115,35 @@ public final class AbilityExecutionRegistry {
         }
         for (List<Binding> list : BINDINGS.values()) {
             if (list.removeIf(binding -> extensionId.equals(binding.extensionId()))) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
+    /** Physical cleanup when one contribution is uninstalled. */
+    public static synchronized void removeContribution(String contributionId) {
+        if (contributionId == null || contributionId.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        ArrayList<String> executorIds = new ArrayList<>();
+        for (Map.Entry<String, String> entry : EXECUTOR_CONTRIBUTIONS.entrySet()) {
+            if (contributionId.equals(entry.getValue())) {
+                executorIds.add(entry.getKey());
+            }
+        }
+        for (String id : executorIds) {
+            EXECUTORS.remove(id);
+            EXTENSION_EXECUTOR_IDS.remove(id);
+            EXECUTOR_CONTRIBUTIONS.remove(id);
+            EXECUTOR_EXTENSIONS.remove(id);
+            changed = true;
+        }
+        for (List<Binding> list : BINDINGS.values()) {
+            if (list.removeIf(binding -> contributionId.equals(binding.contributionId()))) {
                 changed = true;
             }
         }

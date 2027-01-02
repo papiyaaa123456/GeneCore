@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -35,9 +36,11 @@ public final class ContributionRegistry {
     private static final int DIAGNOSTIC_LIMIT = 512;
     private static final Map<String, Entry> CONTRIBUTIONS = new ConcurrentHashMap<>();
     private static final List<Consumer<String>> CLEANUP_HOOKS = new CopyOnWriteArrayList<>();
+    private static final List<Consumer<String>> CONTRIBUTION_CLEANUP_HOOKS = new CopyOnWriteArrayList<>();
     private static final List<Runnable> CHANGE_LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Diagnostic> DIAGNOSTICS = new CopyOnWriteArrayList<>();
-    private static volatile long version = 1L;
+    private static final Set<String> PURGING_EXTENSIONS = ConcurrentHashMap.newKeySet();
+    private static final AtomicLong VERSION = new AtomicLong(1L);
     private static long sequence = 0L;
 
     private ContributionRegistry() {
@@ -119,11 +122,11 @@ public final class ContributionRegistry {
     }
 
     public static long version() {
-        return version;
+        return VERSION.get();
     }
 
     private static void bump() {
-        version++;
+        VERSION.incrementAndGet();
     }
 
     private static void diagnostic(String level, String code, String source, String message) {
@@ -163,18 +166,22 @@ public final class ContributionRegistry {
             return "";
         }
         synchronized (ContributionRegistry.class) {
+            if (PURGING_EXTENSIONS.contains(ext)) {
+                diagnostic("WARN", "CONTRIBUTION_OWNER_PURGING", ownerModId,
+                        "contribution rejected while extension is being purged: " + ext);
+                return "";
+            }
+            if (!ExtensionRegistry.isRegistered(ext)) {
+                diagnostic("ERROR", "CONTRIBUTION_OWNER_UNREGISTERED", ownerModId,
+                        "contribution rejected: owner extension " + ext + " is not registered");
+                return "";
+            }
             long seq = ++sequence;
             String id = ext + "/" + (targetSystem == null ? "" : targetSystem) + "/"
                     + (contributionType == null ? "" : contributionType) + "/"
                     + (targetId == null ? "" : targetId) + "#" + seq;
             Entry entry = new Entry(id, ownerModId, ext, targetSystem, contributionType, targetId,
                     priority, seq, policy);
-            if (!ExtensionRegistry.isRegistered(ext)) {
-                entry.manualEnabled = false;
-                entry.detail = "owner extension is not registered";
-                diagnostic("ERROR", "CONTRIBUTION_OWNER_UNREGISTERED", ownerModId,
-                        "contribution " + id + " owner extension " + ext + " is not registered");
-            }
             CONTRIBUTIONS.put(id, entry);
             bump();
             return id;
@@ -186,6 +193,12 @@ public final class ContributionRegistry {
             String ownerModId, String targetSystem, String contributionType, String targetId,
             int priority, ExtensionReplacementPolicy policy) {
         if (contributionId == null || contributionId.isBlank()) {
+            return false;
+        }
+        String ext = extensionId == null ? "" : extensionId;
+        if (PURGING_EXTENSIONS.contains(ext)) {
+            diagnostic("WARN", "CONTRIBUTION_OWNER_PURGING", ownerModId,
+                    "contribution rejected while extension is being purged: " + ext);
             return false;
         }
         Entry existing = CONTRIBUTIONS.get(contributionId);
@@ -202,7 +215,10 @@ public final class ContributionRegistry {
         return true;
     }
 
-    /** Hot-path lock-free check: unknown/blank ids past Stage 04 tracking rules mean untracked (active). */
+    /**
+     * Hot-path lock-free check: a null/blank id means an untracked legacy entry and is treated as
+     * active; a non-blank unknown id (for example after uninstall) is inactive.
+     */
     public static boolean isActive(String contributionId) {
         if (contributionId == null || contributionId.isEmpty()) {
             return true;
@@ -287,11 +303,12 @@ public final class ContributionRegistry {
 
     /** Manual contribution toggle; an inactive owning extension still keeps it inactive. */
     public static boolean setEnabled(String contributionId, boolean enabled) {
-        Entry entry = contributionId == null ? null : CONTRIBUTIONS.get(contributionId);
-        if (entry == null || entry.removed) {
-            return false;
-        }
+        Entry entry;
         synchronized (ContributionRegistry.class) {
+            entry = contributionId == null ? null : CONTRIBUTIONS.get(contributionId);
+            if (entry == null || entry.removed) {
+                return false;
+            }
             entry.manualEnabled = enabled;
             entry.detail = enabled ? "" : "disabled by contribution toggle";
             bump();
@@ -303,43 +320,61 @@ public final class ContributionRegistry {
     }
 
     public static boolean uninstallContribution(String contributionId) {
-        Entry removed = contributionId == null ? null : CONTRIBUTIONS.remove(contributionId);
-        if (removed == null) {
-            return false;
+        Entry removed;
+        synchronized (ContributionRegistry.class) {
+            removed = contributionId == null ? null : CONTRIBUTIONS.remove(contributionId);
+            if (removed == null) {
+                return false;
+            }
+            removed.removed = true;
+            bump();
         }
-        removed.removed = true;
-        bump();
+        runContributionCleanup(contributionId);
         diagnostic("INFO", "CONTRIBUTION_UNINSTALLED", removed.ownerModId, contributionId);
         notifyChangeListeners();
         return true;
     }
 
-    /** Removes every contribution row of an extension and runs physical registry cleanup hooks. */
+    /**
+     * Removes every contribution row of an extension and runs physical registry cleanup hooks.
+     * While purge is running the extension is tombstoned so concurrent registrations cannot leave
+     * residual rows behind; the tombstone is cleared after all cleanup hooks finish.
+     */
     public static void purgeExtension(String extensionId) {
         if (extensionId == null || extensionId.isEmpty()) {
             return;
         }
         ArrayList<String> removedIds = new ArrayList<>();
-        for (Map.Entry<String, Entry> mapEntry : CONTRIBUTIONS.entrySet()) {
-            if (mapEntry.getValue().extensionId.equals(extensionId)) {
-                Entry entry = CONTRIBUTIONS.remove(mapEntry.getKey());
-                if (entry != null) {
-                    entry.removed = true;
-                    removedIds.add(mapEntry.getKey());
+        synchronized (ContributionRegistry.class) {
+            PURGING_EXTENSIONS.add(extensionId);
+            for (Map.Entry<String, Entry> mapEntry : CONTRIBUTIONS.entrySet()) {
+                if (mapEntry.getValue().extensionId.equals(extensionId)) {
+                    Entry entry = CONTRIBUTIONS.remove(mapEntry.getKey());
+                    if (entry != null) {
+                        entry.removed = true;
+                        removedIds.add(mapEntry.getKey());
+                    }
                 }
             }
-        }
-        for (Consumer<String> hook : CLEANUP_HOOKS) {
-            try {
-                hook.accept(extensionId);
-            } catch (RuntimeException ex) {
-                diagnostic("ERROR", "CONTRIBUTION_CLEANUP_FAILED", extensionId,
-                        "cleanup hook failed: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
-            }
-        }
-        synchronized (ContributionRegistry.class) {
             if (!removedIds.isEmpty()) {
                 bump();
+            }
+        }
+        try {
+            for (Consumer<String> hook : CLEANUP_HOOKS) {
+                try {
+                    hook.accept(extensionId);
+                } catch (RuntimeException ex) {
+                    diagnostic("ERROR", "CONTRIBUTION_CLEANUP_FAILED", extensionId,
+                            "cleanup hook failed: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+                }
+            }
+            for (String contributionId : removedIds) {
+                runContributionCleanup(contributionId);
+            }
+        } finally {
+            synchronized (ContributionRegistry.class) {
+                PURGING_EXTENSIONS.remove(extensionId);
             }
         }
         if (!removedIds.isEmpty()) {
@@ -349,9 +384,27 @@ public final class ContributionRegistry {
         notifyChangeListeners();
     }
 
+    private static void runContributionCleanup(String contributionId) {
+        for (Consumer<String> hook : CONTRIBUTION_CLEANUP_HOOKS) {
+            try {
+                hook.accept(contributionId);
+            } catch (RuntimeException ex) {
+                diagnostic("ERROR", "CONTRIBUTION_CLEANUP_FAILED", "contribution",
+                        "contribution cleanup hook failed for " + contributionId + ": "
+                                + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            }
+        }
+    }
+
     public static synchronized void registerCleanupHook(Consumer<String> hook) {
         if (hook != null && !CLEANUP_HOOKS.contains(hook)) {
             CLEANUP_HOOKS.add(hook);
+        }
+    }
+
+    public static synchronized void registerContributionCleanupHook(Consumer<String> hook) {
+        if (hook != null && !CONTRIBUTION_CLEANUP_HOOKS.contains(hook)) {
+            CONTRIBUTION_CLEANUP_HOOKS.add(hook);
         }
     }
 
@@ -363,9 +416,7 @@ public final class ContributionRegistry {
 
     /** Called after extension state transitions; bumps ledger version and notifies registries. */
     public static void notifyLifecycleChanged() {
-        synchronized (ContributionRegistry.class) {
-            bump();
-        }
+        bump();
         notifyChangeListeners();
     }
 
@@ -421,7 +472,8 @@ public final class ContributionRegistry {
     public static synchronized void reset() {
         CONTRIBUTIONS.clear();
         DIAGNOSTICS.clear();
-        version++;
+        PURGING_EXTENSIONS.clear();
+        bump();
         sequence = 0L;
     }
 
@@ -437,7 +489,7 @@ public final class ContributionRegistry {
             clone.detail = old.detail;
             copy.put(e.getKey(), clone);
         }
-        return new Snapshot(copy, new ArrayList<>(DIAGNOSTICS), version, sequence);
+        return new Snapshot(copy, new ArrayList<>(DIAGNOSTICS), VERSION.get(), sequence);
     }
 
     public static synchronized void restoreState(Snapshot snapshot) {
@@ -448,7 +500,7 @@ public final class ContributionRegistry {
         CONTRIBUTIONS.putAll(snapshot.entries);
         DIAGNOSTICS.clear();
         DIAGNOSTICS.addAll(snapshot.diagnostics);
-        version = snapshot.version;
+        VERSION.set(snapshot.version);
         sequence = snapshot.sequence;
     }
 

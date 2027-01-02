@@ -31,6 +31,7 @@ public final class EffectCombinerRegistry {
     static {
         COMBINERS.put(DEFAULT_ID, EffectCombinerRegistry::combineNumeric);
         ContributionRegistry.registerCleanupHook(EffectCombinerRegistry::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(EffectCombinerRegistry::removeContribution);
         ContributionRegistry.registerChangeListener(EffectCombinerRegistry::bumpVersion);
     }
 
@@ -54,6 +55,22 @@ public final class EffectCombinerRegistry {
         boolean changed = false;
         for (String id : new ArrayList<>(EXTENSION_IDS)) {
             if (extensionId.equals(OWNERS.get(id))) {
+                COMBINERS.remove(id);
+                EXTENSION_IDS.remove(id);
+                CONTRIBUTIONS.remove(id);
+                OWNERS.remove(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
+    public static synchronized void removeContribution(String contributionId) {
+        boolean changed = false;
+        for (String id : new ArrayList<>(EXTENSION_IDS)) {
+            if (contributionId.equals(CONTRIBUTIONS.get(id))) {
                 COMBINERS.remove(id);
                 EXTENSION_IDS.remove(id);
                 CONTRIBUTIONS.remove(id);

@@ -56,6 +56,7 @@ public final class SpeciesAbilityAdapterRegistry {
             BUILTIN.put(species, SpeciesAbilityAdapterSpec.allAbilities(species));
         }
         ContributionRegistry.registerCleanupHook(SpeciesAbilityAdapterRegistry::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(SpeciesAbilityAdapterRegistry::removeContribution);
         ContributionRegistry.registerChangeListener(SpeciesAbilityAdapterRegistry::bumpVersion);
     }
 
@@ -87,6 +88,27 @@ public final class SpeciesAbilityAdapterRegistry {
         }
     }
 
+    /** Physical cleanup when one contribution is uninstalled. */
+    public static synchronized void removeContribution(String contributionId) {
+        if (contributionId == null || contributionId.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (java.util.Iterator<Map.Entry<String, List<TrackedAdapter>>> iterator = EXTENSION.entrySet().iterator();
+                iterator.hasNext();) {
+            Map.Entry<String, List<TrackedAdapter>> mapEntry = iterator.next();
+            if (mapEntry.getValue().removeIf(entry -> contributionId.equals(entry.contributionId()))) {
+                changed = true;
+            }
+            if (mapEntry.getValue().isEmpty()) {
+                iterator.remove();
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
     public static synchronized SpeciesAbilityAdapterSpec registerExtension(String ownerNamespace,
             SpeciesAbilityAdapterSpec spec) {
         return registerExtension(ownerNamespace, "", "", spec);
@@ -103,13 +125,26 @@ public final class SpeciesAbilityAdapterRegistry {
         String id = normalizeSpecies(spec.entityTypeId());
         List<TrackedAdapter> list = EXTENSION.computeIfAbsent(id, ignored -> new ArrayList<>());
         if (extensionId != null && !extensionId.isBlank()) {
-            list.removeIf(existing -> extensionId.equals(existing.extensionId()));
+            ArrayList<String> stale = new ArrayList<>();
+            list.removeIf(existing -> {
+                if (extensionId.equals(existing.extensionId())) {
+                    if (!existing.contributionId().isEmpty()
+                            && !existing.contributionId().equals(contributionId)) {
+                        stale.add(existing.contributionId());
+                    }
+                    return true;
+                }
+                return false;
+            });
+            list.add(new TrackedAdapter(spec, extensionId, contributionId == null ? "" : contributionId));
+            for (String staleId : stale) {
+                ContributionRegistry.uninstallContribution(staleId);
+            }
         } else {
             list.add(new TrackedAdapter(spec, "", ""));
             version++;
             return spec;
         }
-        list.add(new TrackedAdapter(spec, extensionId, contributionId == null ? "" : contributionId));
         version++;
         return spec;
     }
@@ -131,13 +166,39 @@ public final class SpeciesAbilityAdapterRegistry {
         if (list == null) {
             return null;
         }
-        for (int i = list.size() - 1; i >= 0; i--) {
+        int bestIndex = -1;
+        int bestPriority = Integer.MIN_VALUE;
+        String bestExtensionId = "";
+        for (int i = 0; i < list.size(); i++) {
             TrackedAdapter entry = list.get(i);
-            if (entry.active()) {
-                return entry.spec();
+            if (!entry.active()) {
+                continue;
+            }
+            int priority = 0;
+            if (!entry.contributionId().isEmpty()) {
+                ContributionRegistry.Contribution row = ContributionRegistry.get(entry.contributionId());
+                if (row != null) {
+                    priority = row.priority();
+                }
+            }
+            boolean better;
+            if (bestIndex < 0) {
+                better = true;
+            } else if (priority != bestPriority) {
+                better = priority > bestPriority;
+            } else if (!entry.extensionId().isEmpty() && !bestExtensionId.isEmpty()) {
+                better = entry.extensionId().compareTo(bestExtensionId) < 0;
+            } else {
+                // Legacy untracked registrations preserve later-registration-wins semantics.
+                better = true;
+            }
+            if (better) {
+                bestIndex = i;
+                bestPriority = priority;
+                bestExtensionId = entry.extensionId();
             }
         }
-        return null;
+        return bestIndex < 0 ? null : list.get(bestIndex).spec();
     }
 
     public static synchronized SpeciesAbilityAdapterSpec get(String speciesId) {

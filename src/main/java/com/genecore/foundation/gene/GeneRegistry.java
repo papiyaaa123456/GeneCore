@@ -51,6 +51,7 @@ public final class GeneRegistry {
 
     static {
         ContributionRegistry.registerCleanupHook(GeneRegistry::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(GeneRegistry::removeContribution);
         ContributionRegistry.registerChangeListener(GeneRegistry::refreshFromContributions);
     }
 
@@ -70,10 +71,11 @@ public final class GeneRegistry {
         private final LayerKind kind;
         private final GeneDefinition replacement;
         private final GenePatch patch;
+        private final String replaceScope;
 
         private Layer(long sequence, String geneId, String owner, String extensionId,
                 String contributionId, int priority, LayerKind kind, GeneDefinition replacement,
-                GenePatch patch) {
+                GenePatch patch, String replaceScope) {
             this.sequence = sequence;
             this.geneId = geneId;
             this.owner = owner == null ? "" : owner;
@@ -83,6 +85,7 @@ public final class GeneRegistry {
             this.kind = kind;
             this.replacement = replacement;
             this.patch = patch;
+            this.replaceScope = replaceScope == null ? "" : replaceScope;
         }
 
         private boolean active() {
@@ -215,10 +218,29 @@ public final class GeneRegistry {
             return false;
         }
         long seq = ++layerSequence;
+        ArrayList<String> stale = new ArrayList<>();
+        if (!extensionId.isEmpty()) {
+            java.util.Iterator<Layer> iterator = LAYERS.iterator();
+            while (iterator.hasNext()) {
+                Layer existing = iterator.next();
+                if (existing.geneId.equals(normalized) && existing.extensionId.equals(extensionId)
+                        && existing.kind == LayerKind.REPLACE && "replace".equals(existing.replaceScope)) {
+                    if (!existing.contributionId.isEmpty()) {
+                        stale.add(existing.contributionId);
+                    }
+                    iterator.remove();
+                }
+            }
+        }
         LAYERS.add(new Layer(seq, normalized, owner, extensionId, contributionId, priority,
-                LayerKind.REPLACE, definition, null));
+                LayerKind.REPLACE, definition, null, "replace"));
         recompute();
         touch();
+        for (String old : stale) {
+            if (!old.equals(contributionId)) {
+                ContributionRegistry.uninstallContribution(old);
+            }
+        }
         return true;
     }
 
@@ -249,10 +271,29 @@ public final class GeneRegistry {
             return false;
         }
         long seq = ++layerSequence;
+        ArrayList<String> stale = new ArrayList<>();
+        if (!extensionId.isEmpty()) {
+            java.util.Iterator<Layer> iterator = LAYERS.iterator();
+            while (iterator.hasNext()) {
+                Layer existing = iterator.next();
+                if (existing.geneId.equals(normalized) && existing.extensionId.equals(extensionId)
+                        && existing.kind == LayerKind.PATCH && "patch".equals(existing.replaceScope)) {
+                    if (!existing.contributionId.isEmpty()) {
+                        stale.add(existing.contributionId);
+                    }
+                    iterator.remove();
+                }
+            }
+        }
         LAYERS.add(new Layer(seq, normalized, owner, extensionId, contributionId, priority,
-                LayerKind.PATCH, null, patch));
+                LayerKind.PATCH, null, patch, "patch"));
         recompute();
         touch();
+        for (String old : stale) {
+            if (!old.equals(contributionId)) {
+                ContributionRegistry.uninstallContribution(old);
+            }
+        }
         return true;
     }
 
@@ -273,20 +314,29 @@ public final class GeneRegistry {
         if (normalized.isEmpty() || !BASE_DEFINITIONS.containsKey(normalized)) {
             return false;
         }
-        if (isDisabled(normalized)) {
-            return false;
+        for (Layer existing : LAYERS) {
+            if (!existing.geneId.equals(normalized) || existing.kind != LayerKind.DISABLE) {
+                continue;
+            }
+            if (!extensionId.isEmpty()) {
+                if (extensionId.equals(existing.extensionId)) {
+                    return false;
+                }
+            } else if (existing.extensionId.isEmpty() && existing.owner.equals(owner)) {
+                return false;
+            }
         }
         long seq = ++layerSequence;
         LAYERS.add(new Layer(seq, normalized, owner, extensionId, contributionId, priority,
-                LayerKind.DISABLE, null, null));
+                LayerKind.DISABLE, null, null, "disable"));
         recompute();
         touch();
         return true;
     }
 
     /**
-     * Removes all disable layers for a gene and recomputes the effective definition. This method
-     * explicitly bumps the registry version and clears expression and phenotype caches.
+     * Removes all disable layers for a gene, physically recomputes the effective definition and
+     * uninstalls the corresponding ledger contributions so ledger and layers never diverge.
      */
     public static synchronized boolean enableGene(String geneId) {
         ensureBootstrapped();
@@ -294,13 +344,27 @@ public final class GeneRegistry {
             return false;
         }
         String normalized = normalize(geneId);
-        boolean removed = LAYERS.removeIf(layer -> layer.geneId.equals(normalized)
-                && layer.kind == LayerKind.DISABLE);
+        ArrayList<String> removedContributions = new ArrayList<>();
+        java.util.Iterator<Layer> iterator = LAYERS.iterator();
+        boolean removed = false;
+        while (iterator.hasNext()) {
+            Layer layer = iterator.next();
+            if (layer.geneId.equals(normalized) && layer.kind == LayerKind.DISABLE) {
+                iterator.remove();
+                removed = true;
+                if (!layer.contributionId.isEmpty()) {
+                    removedContributions.add(layer.contributionId);
+                }
+            }
+        }
         if (!removed) {
             return false;
         }
         recompute();
         touch();
+        for (String contributionId : removedContributions) {
+            ContributionRegistry.uninstallContribution(contributionId);
+        }
         return true;
     }
 
@@ -335,7 +399,7 @@ public final class GeneRegistry {
             return false;
         }
         String normalized = normalize(geneId);
-        if (!BASE_DEFINITIONS.containsKey(normalized) || isDisabled(normalized)) {
+        if (!BASE_DEFINITIONS.containsKey(normalized)) {
             return false;
         }
         if (extra == null || extra.isEmpty()) {
@@ -353,8 +417,9 @@ public final class GeneRegistry {
             return true;
         }
         long seq = ++layerSequence;
+        String scope = contributionId.isEmpty() ? "effect:legacy:" + seq : "effect:" + contributionId;
         LAYERS.add(new Layer(seq, normalized, owner == null || owner.isBlank() ? "direct" : owner,
-                extensionId, contributionId, priority, LayerKind.PATCH, null, builder.build()));
+                extensionId, contributionId, priority, LayerKind.PATCH, null, builder.build(), scope));
         recompute();
         touch();
         return true;
@@ -539,6 +604,38 @@ public final class GeneRegistry {
             recompute();
             touch();
         }
+    }
+
+    /** Physical cleanup called when a single contribution is uninstalled. */
+    public static synchronized void removeContribution(String contributionId) {
+        if (contributionId == null || contributionId.isEmpty()) {
+            return;
+        }
+        boolean changed = LAYERS.removeIf(layer -> layer.contributionId.equals(contributionId));
+        java.util.Iterator<Map.Entry<String, String>> external = EXTERNAL_CONTRIBUTIONS.entrySet().iterator();
+        while (external.hasNext()) {
+            Map.Entry<String, String> entry = external.next();
+            if (contributionId.equals(entry.getValue())) {
+                String geneId = entry.getKey();
+                external.remove();
+                BASE_DEFINITIONS.remove(geneId);
+                EXTERNAL_IDS.remove(geneId);
+                EXTERNAL_EXTENSIONS.remove(geneId);
+                EXTERNAL_OWNERS.remove(geneId);
+                changed = true;
+            }
+        }
+        if (changed) {
+            recompute();
+            touch();
+        }
+    }
+
+    /** True when the gene exists as a base definition, even while hidden by a disable layer. */
+    public static synchronized boolean isKnownGene(String geneId) {
+        ensureBootstrapped();
+        String normalized = normalize(geneId);
+        return !normalized.isEmpty() && BASE_DEFINITIONS.containsKey(normalized);
     }
 
     private static synchronized void refreshFromContributions() {

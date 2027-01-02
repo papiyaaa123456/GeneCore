@@ -14,6 +14,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -32,6 +34,7 @@ public final class ExtensionRegistry {
     private static final int DIAGNOSTIC_LIMIT = 512;
     private static final Map<String, Entry> ENTRIES = new LinkedHashMap<>();
     private static final List<Diagnostic> DIAGNOSTICS = new ArrayList<>();
+    private static final List<BiConsumer<String, String>> UNINSTALL_LISTENERS = new CopyOnWriteArrayList<>();
     private static long version = 1L;
     private static long sequence = 0L;
 
@@ -514,15 +517,23 @@ public final class ExtensionRegistry {
 
     private static DependencyChangeResult disableInternal(Entry target, DependencyPolicy policy) {
         String id = target.descriptor.extensionId();
-        List<String> affected = orderedDependents(id, ENTRIES);
-        if (policy == DependencyPolicy.REJECT && !affected.isEmpty()) {
-            diagnostic("ERROR", "EXTENSION_DEPENDENTS_ACTIVE", source(target.descriptor),
-                    "disable rejected for " + id + "; dependents=" + affected);
-            return new DependencyChangeResult(false, "EXTENSION_DEPENDENTS_ACTIVE",
-                    "extension " + id + " is required by " + affected, affected);
-        }
         if (target.state == ExtensionState.DISABLED) {
-            return new DependencyChangeResult(true, "", "already disabled", affected);
+            return new DependencyChangeResult(true, "", "already disabled", List.of());
+        }
+        List<String> affected = orderedDependents(id, ENTRIES);
+        if (policy == DependencyPolicy.REJECT) {
+            ArrayList<String> activeDependents = new ArrayList<>();
+            for (String dependentId : affected) {
+                if (stateOf(dependentId) == ExtensionState.ACTIVE) {
+                    activeDependents.add(dependentId);
+                }
+            }
+            if (!activeDependents.isEmpty()) {
+                diagnostic("ERROR", "EXTENSION_DEPENDENTS_ACTIVE", source(target.descriptor),
+                        "disable rejected for " + id + "; dependents=" + activeDependents);
+                return new DependencyChangeResult(false, "EXTENSION_DEPENDENTS_ACTIVE",
+                        "extension " + id + " is required by " + activeDependents, activeDependents);
+            }
         }
         ArrayList<String> actuallyChanged = new ArrayList<>();
         for (String dependentId : affected) {
@@ -664,6 +675,7 @@ public final class ExtensionRegistry {
     /** Explicit uninstall variants: strict default rejects dependents, cascade removes them too. */
     public static boolean uninstall(String extensionId, boolean cascade) {
         List<String> purged = new ArrayList<>();
+        List<String[]> removedOwners = new ArrayList<>();
         boolean removed;
         synchronized (ExtensionRegistry.class) {
             Entry entry = extensionId == null ? null : ENTRIES.get(extensionId);
@@ -685,6 +697,7 @@ public final class ExtensionRegistry {
                 if (removedEntry != null) {
                     removedEntry.state = ExtensionState.SHUTTING_DOWN;
                     purged.add(id);
+                    removedOwners.add(new String[] { id, removedEntry.descriptor.ownerModId() });
                     bump();
                     diagnostic("INFO", "EXTENSION_UNINSTALLED", source(removedEntry.descriptor), id);
                 }
@@ -695,7 +708,128 @@ public final class ExtensionRegistry {
             for (String id : purged) {
                 ContributionRegistry.purgeExtension(id);
             }
+            for (String[] item : removedOwners) {
+                for (BiConsumer<String, String> listener : UNINSTALL_LISTENERS) {
+                    try {
+                        listener.accept(item[0], item[1]);
+                    } catch (RuntimeException ex) {
+                        diagnostic("ERROR", "EXTENSION_UNINSTALL_LISTENER_FAILED", item[0],
+                                ex.getClass().getSimpleName() + ": " + ex.getMessage());
+                    }
+                }
+            }
             ContributionRegistry.notifyLifecycleChanged();
+        }
+        return removed;
+    }
+
+    public static void registerUninstallListener(BiConsumer<String, String> listener) {
+        if (listener != null && !UNINSTALL_LISTENERS.contains(listener)) {
+            UNINSTALL_LISTENERS.add(listener);
+        }
+    }
+
+    /** Addon-level enable/disable across all extensions owned by one mod id. */
+    public static DependencyChangeResult setOwnerEnabled(String ownerModId, boolean enabled,
+            DependencyPolicy policy) {
+        if (ownerModId == null || ownerModId.isBlank()) {
+            return new DependencyChangeResult(false, "ADDON_ID_INVALID", "addon id is blank", List.of());
+        }
+        List<ExtensionStatus> owned = byOwner(ownerModId);
+        if (owned.isEmpty()) {
+            return new DependencyChangeResult(false, "ADDON_EXTENSIONS_NOT_FOUND",
+                    "no registered extensions for addon " + ownerModId, List.of());
+        }
+        LinkedHashSet<String> ownerIds = new LinkedHashSet<>();
+        for (ExtensionStatus status : owned) {
+            ownerIds.add(status.extensionId());
+        }
+        DependencyPolicy effectivePolicy = policy == null ? DependencyPolicy.CASCADE : policy;
+        if (!enabled) {
+            if (effectivePolicy == DependencyPolicy.REJECT) {
+                ArrayList<String> externalActive = new ArrayList<>();
+                for (String id : ownerIds) {
+                    for (String dependent : dependents(id)) {
+                        if (!ownerIds.contains(dependent)
+                                && stateOf(dependent) == ExtensionState.ACTIVE
+                                && !externalActive.contains(dependent)) {
+                            externalActive.add(dependent);
+                        }
+                    }
+                }
+                if (!externalActive.isEmpty()) {
+                    diagnostic("ERROR", "EXTENSION_DEPENDENTS_ACTIVE", ownerModId,
+                            "addon disable rejected; external active dependents=" + externalActive);
+                    return new DependencyChangeResult(false, "EXTENSION_DEPENDENTS_ACTIVE",
+                            "addon " + ownerModId + " is required by " + externalActive, externalActive);
+                }
+            }
+            LinkedHashSet<String> affected = new LinkedHashSet<>();
+            for (String id : ownerIds) {
+                if (stateOf(id) == ExtensionState.DISABLED) {
+                    continue;
+                }
+                DependencyChangeResult result = setEnabled(id, false, DependencyPolicy.CASCADE);
+                if (!result.success()) {
+                    return result;
+                }
+                affected.addAll(result.affected());
+            }
+            return new DependencyChangeResult(true, "", "", new ArrayList<>(affected));
+        }
+        LinkedHashSet<String> affected = new LinkedHashSet<>();
+        for (String id : ownerIds) {
+            if (stateOf(id) == ExtensionState.ACTIVE) {
+                continue;
+            }
+            DependencyChangeResult result = setEnabled(id, true, DependencyPolicy.CASCADE);
+            if (!result.success()) {
+                return result;
+            }
+            affected.addAll(result.affected());
+        }
+        for (String id : ownerIds) {
+            if (stateOf(id) != ExtensionState.ACTIVE) {
+                return new DependencyChangeResult(false, "ADDON_ENABLE_INCOMPLETE",
+                        "extension " + id + " is not ACTIVE after addon enable", new ArrayList<>(affected));
+            }
+        }
+        return new DependencyChangeResult(true, "", "", new ArrayList<>(affected));
+    }
+
+    /** Addon-level uninstall across every extension owned by one mod id. */
+    public static boolean uninstallOwner(String ownerModId, boolean cascade) {
+        if (ownerModId == null || ownerModId.isBlank()) {
+            return false;
+        }
+        List<ExtensionStatus> owned = byOwner(ownerModId);
+        if (owned.isEmpty()) {
+            return false;
+        }
+        LinkedHashSet<String> ownerIds = new LinkedHashSet<>();
+        for (ExtensionStatus status : owned) {
+            ownerIds.add(status.extensionId());
+        }
+        if (!cascade) {
+            ArrayList<String> external = new ArrayList<>();
+            for (String id : ownerIds) {
+                for (String dependent : dependents(id)) {
+                    if (!ownerIds.contains(dependent) && isRegistered(dependent) && !external.contains(dependent)) {
+                        external.add(dependent);
+                    }
+                }
+            }
+            if (!external.isEmpty()) {
+                diagnostic("ERROR", "EXTENSION_UNINSTALL_BLOCKED", ownerModId,
+                        "addon uninstall rejected; external dependents=" + external);
+                return false;
+            }
+        }
+        boolean removed = false;
+        for (String id : new ArrayList<>(ownerIds)) {
+            if (isRegistered(id)) {
+                removed |= uninstall(id, true);
+            }
         }
         return removed;
     }

@@ -60,7 +60,7 @@ public final class ExtensionRegistries {
         return type + "\u0000" + id;
     }
 
-    private boolean active(String type, String id) {
+    private synchronized boolean active(String type, String id) {
         String key = key(type, id);
         String contributionId = this.contributionIds.get(key);
         if (contributionId != null && !contributionId.isEmpty()) {
@@ -82,7 +82,7 @@ public final class ExtensionRegistries {
         return true;
     }
 
-    private <T> boolean putTracked(Map<String, Sourced<T>> target, String type, String id, T value,
+    private synchronized <T> boolean putTracked(Map<String, Sourced<T>> target, String type, String id, T value,
             ContentOrigin origin, List<Diagnostic> out, String extensionId, String contributionId) {
         if (!ExtensionRegistries.putUnique(target, id, value, origin, out)) {
             return false;
@@ -99,7 +99,7 @@ public final class ExtensionRegistries {
     }
 
     @SuppressWarnings("unchecked")
-    private <T> Map<String, Sourced<T>> visible(String type, Map<String, Sourced<T>> source) {
+    private synchronized <T> Map<String, Sourced<T>> visible(String type, Map<String, Sourced<T>> source) {
         long key = this.localVersion * 1_000_003L + ContributionRegistry.version() * 31L
                 + ExtensionRegistry.version();
         View<?> cached = this.views.get(type);
@@ -254,7 +254,7 @@ public final class ExtensionRegistries {
         return putTag(tag, contentIds, origin, out, "", "");
     }
 
-    public boolean putTag(String tag, Set<String> contentIds, ContentOrigin origin, List<Diagnostic> out,
+    public synchronized boolean putTag(String tag, Set<String> contentIds, ContentOrigin origin, List<Diagnostic> out,
             String extensionId, String contributionId) {
         String key = tag == null ? "" : tag.trim();
         if (this.tags.containsKey(key)) {
@@ -330,41 +330,41 @@ public final class ExtensionRegistries {
         return visible("tag", this.tags);
     }
 
-    public Optional<SpeciesSpec> species(String id) {
+    public synchronized Optional<SpeciesSpec> species(String id) {
         Sourced<SpeciesSpec> entry = active("species", id) ? this.species.get(id) : null;
         return entry == null ? Optional.empty() : Optional.of(entry.value());
     }
 
-    public boolean hasSpecies(String id) {
+    public synchronized boolean hasSpecies(String id) {
         return active("species", id) && this.species.containsKey(id);
     }
 
-    public Optional<BehaviorSpec> behavior(String id) {
+    public synchronized Optional<BehaviorSpec> behavior(String id) {
         Sourced<BehaviorSpec> entry = active("behavior", id) ? this.behaviors.get(id) : null;
         return entry == null ? Optional.empty() : Optional.of(entry.value());
     }
 
-    public Optional<InheritanceRuleSpec> inheritanceRule(String id) {
+    public synchronized Optional<InheritanceRuleSpec> inheritanceRule(String id) {
         Sourced<InheritanceRuleSpec> entry = active("inheritance_rule", id) ? this.inheritanceRules.get(id) : null;
         return entry == null ? Optional.empty() : Optional.of(entry.value());
     }
 
-    public Optional<MachineSpec> machine(String id) {
+    public synchronized Optional<MachineSpec> machine(String id) {
         Sourced<MachineSpec> entry = active("machine", id) ? this.machines.get(id) : null;
         return entry == null ? Optional.empty() : Optional.of(entry.value());
     }
 
-    public Optional<ProcessingRecipeSpec> recipe(String id) {
+    public synchronized Optional<ProcessingRecipeSpec> recipe(String id) {
         Sourced<ProcessingRecipeSpec> entry = active("recipe", id) ? this.recipes.get(id) : null;
         return entry == null ? Optional.empty() : Optional.of(entry.value());
     }
 
-    public Optional<GuideChapterSpec> guideChapter(String id) {
+    public synchronized Optional<GuideChapterSpec> guideChapter(String id) {
         Sourced<GuideChapterSpec> entry = active("guide_chapter", id) ? this.guideChapters.get(id) : null;
         return entry == null ? Optional.empty() : Optional.of(entry.value());
     }
 
-    public List<InheritanceRuleSpec> inheritanceRulesFor(String speciesId, String geneId, String mode) {
+    public synchronized List<InheritanceRuleSpec> inheritanceRulesFor(String speciesId, String geneId, String mode) {
         ArrayList<InheritanceRuleSpec> result = new ArrayList<InheritanceRuleSpec>();
         for (Map.Entry<String, Sourced<InheritanceRuleSpec>> mapEntry : this.inheritanceRules.entrySet()) {
             if (!active("inheritance_rule", mapEntry.getKey())) {
@@ -382,7 +382,7 @@ public final class ExtensionRegistries {
         return result;
     }
 
-    public List<GuideChapterSpec> guideChapterValues() {
+    public synchronized List<GuideChapterSpec> guideChapterValues() {
         ArrayList<GuideChapterSpec> result = new ArrayList<>();
         for (Map.Entry<String, Sourced<GuideChapterSpec>> entry : this.guideChapters.entrySet()) {
             if (active("guide_chapter", entry.getKey())) {
@@ -392,7 +392,7 @@ public final class ExtensionRegistries {
         return result;
     }
 
-    public List<WorldgenSpec> worldgenValues() {
+    public synchronized List<WorldgenSpec> worldgenValues() {
         ArrayList<WorldgenSpec> result = new ArrayList<>();
         for (Map.Entry<String, Sourced<WorldgenSpec>> entry : this.worldgen.entrySet()) {
             if (active("worldgen", entry.getKey())) {
@@ -402,7 +402,7 @@ public final class ExtensionRegistries {
         return result;
     }
 
-    public boolean removeExtension(String extensionId) {
+    public synchronized boolean removeExtension(String extensionId) {
         if (extensionId == null || extensionId.isEmpty()) {
             return false;
         }
@@ -427,6 +427,48 @@ public final class ExtensionRegistries {
         return changed;
     }
 
+    public synchronized boolean removeContribution(String contributionId) {
+        if (contributionId == null || contributionId.isEmpty()) {
+            return false;
+        }
+        boolean changed = false;
+        changed |= removeContributionFrom(this.geneCategories, "gene_category", contributionId);
+        changed |= removeContributionFrom(this.genes, "gene", contributionId);
+        changed |= removeContributionFrom(this.geneContributions, "gene_effect", contributionId);
+        changed |= removeContributionFrom(this.species, "species", contributionId);
+        changed |= removeContributionFrom(this.organs, "organ", contributionId);
+        changed |= removeContributionFrom(this.dataTypes, "data_type", contributionId);
+        changed |= removeContributionFrom(this.behaviors, "behavior", contributionId);
+        changed |= removeContributionFrom(this.inheritanceRules, "inheritance_rule", contributionId);
+        changed |= removeContributionFrom(this.machines, "machine", contributionId);
+        changed |= removeContributionFrom(this.recipes, "recipe", contributionId);
+        changed |= removeContributionFrom(this.guideChapters, "guide_chapter", contributionId);
+        changed |= removeContributionFrom(this.worldgen, "worldgen", contributionId);
+        changed |= removeContributionFrom(this.scripts, "script", contributionId);
+        changed |= removeContributionFrom(this.tags, "tag", contributionId);
+        if (changed) {
+            this.localVersion++;
+        }
+        return changed;
+    }
+
+    private <T> boolean removeContributionFrom(Map<String, Sourced<T>> map, String type,
+            String contributionId) {
+        boolean changed = false;
+        java.util.Iterator<Map.Entry<String, Sourced<T>>> iterator = map.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<String, Sourced<T>> entry = iterator.next();
+            String key = key(type, entry.getKey());
+            if (contributionId.equals(this.contributionIds.get(key))) {
+                iterator.remove();
+                this.contributionIds.remove(key);
+                this.extensionIds.remove(key);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     private <T> boolean removeTracked(Map<String, Sourced<T>> map, String type, String extensionId) {
         boolean changed = false;
         java.util.Iterator<Map.Entry<String, Sourced<T>>> iterator = map.entrySet().iterator();
@@ -443,7 +485,7 @@ public final class ExtensionRegistries {
         return changed;
     }
 
-    public void clear() {
+    public synchronized void clear() {
         this.geneCategories.clear();
         this.genes.clear();
         this.geneContributions.clear();
@@ -501,14 +543,14 @@ public final class ExtensionRegistries {
         }
     }
 
-    public Snapshot snapshotState() {
+    public synchronized Snapshot snapshotState() {
         return new Snapshot(this.geneCategories, this.genes, this.geneContributions, this.species, this.organs,
                 this.dataTypes, this.behaviors, this.inheritanceRules, this.machines, this.recipes,
                 this.guideChapters, this.worldgen, this.scripts, this.tags,
                 this.contributionIds, this.extensionIds);
     }
 
-    public void restoreState(Snapshot snapshot) {
+    public synchronized void restoreState(Snapshot snapshot) {
         if (snapshot == null) {
             return;
         }

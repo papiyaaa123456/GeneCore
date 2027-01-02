@@ -78,6 +78,63 @@ public final class ExtensionPlatform {
             this.dataRuntime.removeExtension(extensionId);
             this.configRegistry.removeExtension(extensionId);
         });
+        ContributionRegistry.registerContributionCleanupHook(contributionId -> {
+            this.registries.removeContribution(contributionId);
+            this.dataRuntime.removeContribution(contributionId);
+            this.configRegistry.removeContribution(contributionId);
+        });
+        com.genecore.foundation.extension.ExtensionRegistry.registerUninstallListener((extensionId, ownerModId) -> {
+            if (com.genecore.foundation.extension.ExtensionRegistry.byOwner(ownerModId).isEmpty()) {
+                this.retireAddon(ownerModId);
+            }
+        });
+    }
+
+    private synchronized void retireAddon(String ownerModId) {
+        if (ownerModId == null || ownerModId.isEmpty()) {
+            return;
+        }
+        this.sessions.remove(ownerModId);
+        this.pending.remove(ownerModId);
+        this.loadOrder.remove(ownerModId);
+        this.addonInfos.remove(ownerModId);
+    }
+
+    /** Addon-level enable/disable across all descriptors owned by one addon. */
+    public com.genecore.foundation.extension.ExtensionRegistry.DependencyChangeResult setAddonEnabled(
+            String addonId, boolean enabled,
+            com.genecore.foundation.extension.ExtensionRegistry.DependencyPolicy policy) {
+        if (addonId == null || addonId.isBlank()) {
+            return new com.genecore.foundation.extension.ExtensionRegistry.DependencyChangeResult(
+                    false, "ADDON_ID_INVALID", "addon id is blank", List.of());
+        }
+        boolean known;
+        synchronized (this) {
+            known = this.sessions.containsKey(addonId) || this.addonInfos.containsKey(addonId);
+        }
+        if (!known && com.genecore.foundation.extension.ExtensionRegistry.byOwner(addonId).isEmpty()) {
+            return new com.genecore.foundation.extension.ExtensionRegistry.DependencyChangeResult(
+                    false, "ADDON_NOT_FOUND", "addon not loaded: " + addonId, List.of());
+        }
+        return com.genecore.foundation.extension.ExtensionRegistry.setOwnerEnabled(addonId, enabled, policy);
+    }
+
+    /** Addon-level uninstall: removes all extensions, resources, session staging and AddonInfo. */
+    public synchronized boolean uninstallAddon(String addonId, boolean cascade) {
+        if (addonId == null || addonId.isBlank()) {
+            return false;
+        }
+        boolean hadSession = this.sessions.containsKey(addonId) || this.addonInfos.containsKey(addonId);
+        boolean hadExtensions = !com.genecore.foundation.extension.ExtensionRegistry.byOwner(addonId).isEmpty();
+        if (!hadSession && !hadExtensions) {
+            return false;
+        }
+        boolean removed = com.genecore.foundation.extension.ExtensionRegistry.uninstallOwner(addonId, cascade);
+        if (removed || (!hadExtensions && hadSession)) {
+            this.retireAddon(addonId);
+            return true;
+        }
+        return false;
     }
 
     public static ExtensionPlatform getInstance() {
@@ -842,7 +899,8 @@ public final class ExtensionPlatform {
             return false;
         }
         String normalized = GeneDefinition.normalize(id);
-        return knownGenes.contains(normalized) || GeneRegistry.exists(normalized);
+        return knownGenes.contains(normalized) || GeneRegistry.exists(normalized)
+                || GeneRegistry.isKnownGene(normalized);
     }
 
     static GeneDefinition toGeneDefinition(GeneSpec spec) {
@@ -861,7 +919,7 @@ public final class ExtensionPlatform {
         return GeneDefinition.of(spec.id(), spec.sourceSpecies(), category, spec.compatibleSpecies(), spec.conflicts(), spec.bandSize(), spec.bandColor(), spec.mutationOnly(), geneMetadata);
     }
 
-    public List<AddonInfo> addonInfos() {
+    public synchronized List<AddonInfo> addonInfos() {
         return Collections.unmodifiableList(new ArrayList<AddonInfo>(this.addonInfos.values()));
     }
 

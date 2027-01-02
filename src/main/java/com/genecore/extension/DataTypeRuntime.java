@@ -86,6 +86,23 @@ implements DataService {
         return changed;
     }
 
+    public synchronized boolean removeContribution(String contributionId) {
+        if (contributionId == null || contributionId.isEmpty()) {
+            return false;
+        }
+        boolean changed = false;
+        for (String id : new ArrayList<>(this.types.keySet())) {
+            if (contributionId.equals(this.contributions.get(id))) {
+                this.types.remove(id);
+                this.values.remove(id);
+                this.contributions.remove(id);
+                this.extensions.remove(id);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public void clear() {
         this.types.clear();
         this.values.clear();

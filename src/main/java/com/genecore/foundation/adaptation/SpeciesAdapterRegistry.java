@@ -33,6 +33,7 @@ public final class SpeciesAdapterRegistry {
 
     static {
         ContributionRegistry.registerCleanupHook(SpeciesAdapterRegistry::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(SpeciesAdapterRegistry::removeContribution);
         ContributionRegistry.registerChangeListener(SpeciesAdapterRegistry::bumpVersion);
     }
 
@@ -56,6 +57,27 @@ public final class SpeciesAdapterRegistry {
                 iterator.hasNext();) {
             Map.Entry<String, List<Entry>> mapEntry = iterator.next();
             if (mapEntry.getValue().removeIf(entry -> extensionId.equals(entry.descriptor().extensionId()))) {
+                changed = true;
+            }
+            if (mapEntry.getValue().isEmpty()) {
+                iterator.remove();
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
+    /** Physical cleanup when one contribution is uninstalled. */
+    public static synchronized void removeContribution(String contributionId) {
+        if (contributionId == null || contributionId.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (java.util.Iterator<Map.Entry<String, List<Entry>>> iterator = ENTRIES.entrySet().iterator();
+                iterator.hasNext();) {
+            Map.Entry<String, List<Entry>> mapEntry = iterator.next();
+            if (mapEntry.getValue().removeIf(entry -> contributionId.equals(entry.contributionId()))) {
                 changed = true;
             }
             if (mapEntry.getValue().isEmpty()) {
@@ -92,9 +114,21 @@ public final class SpeciesAdapterRegistry {
             return false;
         }
         List<Entry> list = ENTRIES.computeIfAbsent(spec.entityTypeId(), ignored -> new ArrayList<>());
-        list.removeIf(existing -> existing.descriptor().extensionId().equals(descriptor.extensionId()));
+        ArrayList<String> stale = new ArrayList<>();
+        list.removeIf(existing -> {
+            if (existing.descriptor().extensionId().equals(descriptor.extensionId())) {
+                if (!existing.contributionId().isEmpty() && !existing.contributionId().equals(contributionId)) {
+                    stale.add(existing.contributionId());
+                }
+                return true;
+            }
+            return false;
+        });
         list.add(new Entry(descriptor, spec, contributionId));
         list.sort(ORDER);
+        for (String staleId : stale) {
+            ContributionRegistry.uninstallContribution(staleId);
+        }
         version++;
         return true;
     }

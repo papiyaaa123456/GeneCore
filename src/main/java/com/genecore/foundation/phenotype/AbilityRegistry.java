@@ -31,6 +31,7 @@ public final class AbilityRegistry {
 
     static {
         ContributionRegistry.registerCleanupHook(AbilityRegistry::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(AbilityRegistry::removeContribution);
         ContributionRegistry.registerChangeListener(AbilityRegistry::bumpVersion);
         // --- core production / interaction / defense abilities ---
         registerBuiltin(AbilitySpec.builder("lay_egg", "genecore:lay_egg")
@@ -146,6 +147,22 @@ public final class AbilityRegistry {
         boolean changed = false;
         for (String id : new ArrayList<>(EXTENSION_IDS)) {
             if (extensionId.equals(OWNERS.get(id))) {
+                ABILITIES.remove(id);
+                EXTENSION_IDS.remove(id);
+                CONTRIBUTIONS.remove(id);
+                OWNERS.remove(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
+    public static synchronized void removeContribution(String contributionId) {
+        boolean changed = false;
+        for (String id : new ArrayList<>(EXTENSION_IDS)) {
+            if (contributionId.equals(CONTRIBUTIONS.get(id))) {
                 ABILITIES.remove(id);
                 EXTENSION_IDS.remove(id);
                 CONTRIBUTIONS.remove(id);

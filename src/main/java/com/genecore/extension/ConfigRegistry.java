@@ -53,6 +53,22 @@ implements ConfigQuery {
         return changed;
     }
 
+    public synchronized boolean removeContribution(String contributionId) {
+        if (contributionId == null || contributionId.isEmpty()) {
+            return false;
+        }
+        boolean changed = false;
+        for (String id : new ArrayList<>(this.schemas.keySet())) {
+            if (contributionId.equals(this.schemaContributions.get(id))) {
+                this.schemas.remove(id);
+                this.schemaContributions.remove(id);
+                this.schemaExtensions.remove(id);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public boolean validate(ConfigSchemaSpec spec, ContentOrigin origin, boolean addon, List<Diagnostic> out) {
         if (spec == null) {
             ConfigRegistry.addError(out, "INVALID_CONFIG_SCHEMA", origin, "config schema is null");

@@ -89,8 +89,10 @@ implements AddonContext {
     final Map<String, com.genecore.foundation.ability.AbilityExecutor> abilityExecutors = new LinkedHashMap<>();
     final List<StagedAbilityBinding> abilityBindings = new ArrayList<>();
     final Map<String, com.genecore.foundation.ability.SpeciesAbilityAdapterSpec> abilityAdapters = new LinkedHashMap<>();
+    final Map<String, ExtensionDescriptor> abilityAdapterDescriptors = new LinkedHashMap<>();
     final Map<String, com.genecore.foundation.phenotype.AppearanceTraitSpec> appearanceTraits = new LinkedHashMap<>();
     final Map<String, com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec> appearanceAdapters = new LinkedHashMap<>();
+    final Map<String, ExtensionDescriptor> appearanceAdapterDescriptors = new LinkedHashMap<>();
     final Map<String, Set<String>> appearanceCapabilityExtras = new LinkedHashMap<>();
     final Map<String, StagedContributor> phenotypeContributors = new LinkedHashMap<>();
     record StagedContributor(int priority, com.genecore.foundation.phenotype.PhenotypeContributor contributor) {
@@ -197,10 +199,10 @@ implements AddonContext {
     }
 
     /**
-     * Resolves the extension that owns a legacy/addon contribution. Explicit descriptors targeting
-     * the system win; a lone descriptor is reused; otherwise one deterministic synthetic descriptor
-     * is created per addon/system so every resource is lifecycle-managed and can be disabled,
-     * uninstalled and re-registered without touching GeneCore source.
+     * Resolves the extension that owns a legacy/addon contribution. An explicit descriptor whose
+     * {@code targetSystem} matches the requested system wins; otherwise one deterministic synthetic
+     * descriptor is created per addon/system so every resource is lifecycle-managed and can be
+     * disabled, uninstalled and re-registered without touching GeneCore source.
      */
     String extensionIdFor(String targetSystem) {
         String system = targetSystem == null ? "content" : targetSystem.trim().toLowerCase(java.util.Locale.ROOT);
@@ -255,10 +257,28 @@ implements AddonContext {
                 || !this.phenotypeContributors.isEmpty()) {
             this.extensionIdFor("phenotype");
         }
-        if (!this.abilityAdapters.isEmpty()) this.extensionIdFor("species_ability");
-        if (!this.appearanceTraits.isEmpty() || !this.appearanceAdapters.isEmpty()
-                || !this.appearanceCapabilityExtras.isEmpty()) {
-            this.extensionIdFor("appearance");
+        if (!this.abilityAdapters.isEmpty()) {
+            boolean unowned = false;
+            for (String entity : this.abilityAdapters.keySet()) {
+                if (!this.abilityAdapterDescriptors.containsKey(entity)) {
+                    unowned = true;
+                    break;
+                }
+            }
+            if (unowned) this.extensionIdFor("species_ability");
+        }
+        if (!this.appearanceTraits.isEmpty() || !this.appearanceCapabilityExtras.isEmpty()
+                || !this.appearanceAdapters.isEmpty()) {
+            boolean unowned = !this.appearanceTraits.isEmpty() || !this.appearanceCapabilityExtras.isEmpty();
+            if (!unowned) {
+                for (String entity : this.appearanceAdapters.keySet()) {
+                    if (!this.appearanceAdapterDescriptors.containsKey(entity)) {
+                        unowned = true;
+                        break;
+                    }
+                }
+            }
+            if (unowned) this.extensionIdFor("appearance");
         }
     }
 
@@ -797,6 +817,7 @@ implements AddonContext {
             if (!this.registerSpeciesAbilityAdapter(ability)) {
                 return false;
             }
+            this.abilityAdapterDescriptors.put(ability.entityTypeId(), descriptor);
         }
         SpeciesAppearanceAdapterSpec appearance = spec.appearanceAdapter();
         if (appearance != null) {
@@ -807,6 +828,7 @@ implements AddonContext {
             if (!this.registerSpeciesAppearanceAdapter(appearance)) {
                 return false;
             }
+            this.appearanceAdapterDescriptors.put(appearance.entityTypeId(), descriptor);
         }
         if (spec.species() != null) {
             com.genecore.api.SpeciesSpec species = spec.species();
@@ -871,7 +893,8 @@ implements AddonContext {
             return false;
         }
         String id = entityTypeId == null ? "" : entityTypeId.trim();
-        if (!ExtensionPlatform.isNamespacedId(id) || extraCapabilities == null || extraCapabilities.isEmpty()) {
+        if (!ExtensionPlatform.isNamespacedId(id) || extraCapabilities == null || extraCapabilities.isEmpty()
+                || com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec.FALLBACK_ID.equals(id)) {
             return this.reject("INVALID_SPECIES_ADAPTER", "capability extension requires a namespaced entity type and capabilities");
         }
         this.appearanceCapabilityExtras.computeIfAbsent(id, ignored -> new LinkedHashSet<>()).addAll(extraCapabilities);
@@ -954,11 +977,24 @@ implements AddonContext {
         }
         String speciesAbilityExtension = this.extensionIdFor("species_ability");
         for (com.genecore.foundation.ability.SpeciesAbilityAdapterSpec spec : this.abilityAdapters.values()) {
-            String cid = ContributionRegistry.register(speciesAbilityExtension, this.descriptor.id(),
-                    "species_ability", "species_ability_adapter", spec.entityTypeId(), 0,
-                    ExtensionReplacementPolicy.ALLOW);
+            ExtensionDescriptor ownerDescriptor = this.abilityAdapterDescriptors.get(spec.entityTypeId());
+            String cid;
+            String extensionId;
+            String ownerModId;
+            if (ownerDescriptor != null) {
+                extensionId = ownerDescriptor.extensionId();
+                ownerModId = ownerDescriptor.ownerModId();
+                cid = ContributionRegistry.register(ownerDescriptor, "species_ability",
+                        "species_ability_adapter", spec.entityTypeId(), ownerDescriptor.priority());
+            } else {
+                extensionId = speciesAbilityExtension;
+                ownerModId = this.descriptor.id();
+                cid = ContributionRegistry.register(extensionId, ownerModId,
+                        "species_ability", "species_ability_adapter", spec.entityTypeId(), 0,
+                        ExtensionReplacementPolicy.ALLOW);
+            }
             com.genecore.foundation.ability.SpeciesAbilityAdapterRegistry.registerExtension(
-                    this.descriptor.id(), speciesAbilityExtension, cid, spec);
+                    ownerModId, extensionId, cid, spec);
         }
         String appearanceExtension = this.extensionIdFor("appearance");
         for (com.genecore.foundation.phenotype.AppearanceTraitSpec spec : this.appearanceTraits.values()) {
@@ -968,10 +1004,23 @@ implements AddonContext {
                     appearanceExtension, cid, spec);
         }
         for (com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec spec : this.appearanceAdapters.values()) {
-            String cid = ContributionRegistry.register(appearanceExtension, this.descriptor.id(), "appearance",
-                    "appearance_adapter", spec.entityTypeId(), 0, ExtensionReplacementPolicy.ALLOW);
-            com.genecore.foundation.phenotype.AppearanceAdapterRegistry.registerExtension(this.descriptor.id(),
-                    appearanceExtension, cid, spec);
+            ExtensionDescriptor ownerDescriptor = this.appearanceAdapterDescriptors.get(spec.entityTypeId());
+            String cid;
+            String extensionId;
+            String ownerModId;
+            if (ownerDescriptor != null) {
+                extensionId = ownerDescriptor.extensionId();
+                ownerModId = ownerDescriptor.ownerModId();
+                cid = ContributionRegistry.register(ownerDescriptor, "appearance",
+                        "appearance_adapter", spec.entityTypeId(), ownerDescriptor.priority());
+            } else {
+                extensionId = appearanceExtension;
+                ownerModId = this.descriptor.id();
+                cid = ContributionRegistry.register(extensionId, ownerModId, "appearance",
+                        "appearance_adapter", spec.entityTypeId(), 0, ExtensionReplacementPolicy.ALLOW);
+            }
+            com.genecore.foundation.phenotype.AppearanceAdapterRegistry.registerExtension(
+                    ownerModId, extensionId, cid, spec);
         }
         for (Map.Entry<String, Set<String>> entry : this.appearanceCapabilityExtras.entrySet()) {
             String cid = ContributionRegistry.register(appearanceExtension, this.descriptor.id(), "appearance",

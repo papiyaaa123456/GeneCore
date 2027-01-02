@@ -23,6 +23,7 @@ import com.genecore.api.ExtensionOverrides;
 import com.genecore.api.ExtensionReplacementPolicy;
 import com.genecore.api.ExtensionState;
 import com.genecore.api.GeneCoreApi;
+import com.genecore.api.GeneEffectContribution;
 import com.genecore.api.GenePatch;
 import com.genecore.api.GeneSpec;
 import com.genecore.api.InheritanceRuleSpec;
@@ -40,6 +41,7 @@ import com.genecore.extension.OverrideRegistry;
 import com.genecore.foundation.ability.AbilityExecutionRegistry;
 import com.genecore.foundation.ability.AbilityExecutionResult;
 import com.genecore.foundation.ability.SpeciesAbilityAdapterRegistry;
+import com.genecore.foundation.ability.SpeciesAbilityAdapterSpec;
 import com.genecore.foundation.adaptation.SpeciesAdapterRegistry;
 import com.genecore.foundation.expression.ExpressionCache;
 import com.genecore.foundation.expression.ExpressionInput;
@@ -79,6 +81,17 @@ public final class GeneCoreStage04LifecycleLogicTest {
         resourceLifecycleAcrossRegistries();
         rollbackFailedCommitLeavesNoContribution();
         concurrentRegistrationAndDuplicateOperations();
+        reviewNestedSpeciesAdapterLifecycle();
+        reviewStructuredOverridePriorityParameter();
+        reviewGeneDisableLayersAndEnableLedger();
+        reviewSingleContributionUninstallPhysicalCleanup();
+        reviewRejectOnlyActiveDependents();
+        reviewInPlaceReplacementLedgerConsistency();
+        reviewExtendCapabilitiesDeltaAndFallbackProtection();
+        reviewRepeatedGeneUpdateSemantics();
+        reviewAddonLifecycleAndMetadataCleanup();
+        reviewRollbackMixedResourcesCleanup();
+        reviewConcurrentPurgeRegisterAndAddonRegistration();
         reset();
         System.out.println("Stage 04 Extension Lifecycle Logic: " + checks + " checks passed");
     }
@@ -681,6 +694,606 @@ public final class GeneCoreStage04LifecycleLogicTest {
         check(OverrideRegistry.entries(MechanicPoint.GENE_EXPRESSION).isEmpty()
                 || OverrideRegistry.entries(MechanicPoint.GENE_EXPRESSION).stream()
                         .noneMatch(e -> e.owner().equals("badcommit")), "no override entries leak from failed commit");
+    }
+
+    private static void reviewNestedSpeciesAdapterLifecycle() {
+        reset();
+        ExtensionPlatform platform = ExtensionPlatform.getInstance();
+        check(GeneCoreApi.registerAddon(addon("nestaddon"), ctx -> {
+            ExtensionDescriptor d = ext("nestaddon:species", "nestaddon", "species", 25);
+            SpeciesAdapterSpec spec = SpeciesAdapterSpec.builder("nestaddon:critter")
+                    .capability(SpeciesAdapterSpec.CAP_BREEDING)
+                    .abilityAdapter(SpeciesAbilityAdapterSpec.builder("nestaddon:critter")
+                            .support("thorn_armor").build())
+                    .appearanceAdapter(new SpeciesAppearanceAdapterSpec("nestaddon:critter", 1,
+                            Set.of(AppearanceLayerSpec.CAP_TINT), 0xFF112233, 0xFF445566, 0xFF778899,
+                            List.of()))
+                    .build();
+            check(ctx.registerSpeciesAdapter(d, spec), "nested species adapter staged");
+        }), "nested addon queued");
+        platform.freeze();
+        check(GeneCoreApi.diagnostics().stream().noneMatch(d -> d.isError()),
+                "nested species adapter commits cleanly: " + GeneCoreApi.diagnostics());
+        check(ExtensionRegistry.byOwner("nestaddon").size() == 1,
+                "nested ability/appearance adapters reuse unified descriptor lifecycle");
+        List<ContributionRegistry.Contribution> rows = GeneCoreApi.extensionContributions("nestaddon:species");
+        check(rows.stream().anyMatch(c -> "species_ability_adapter".equals(c.contributionType())
+                && "nestaddon:critter".equals(c.targetId())), "ability sub-adapter bound to unified extension");
+        check(rows.stream().anyMatch(c -> "appearance_adapter".equals(c.contributionType())
+                && "nestaddon:critter".equals(c.targetId())), "appearance sub-adapter bound to unified extension");
+        check(SpeciesAbilityAdapterRegistry.get("nestaddon:critter") != null
+                && AppearanceAdapterRegistry.get("nestaddon:critter") != null,
+                "nested ability and appearance adapters visible");
+
+        check(GeneCoreApi.setExtensionEnabled("nestaddon:species", false), "disable unified species extension");
+        check(!SpeciesAdapterRegistry.isSupported("nestaddon:critter"), "disabled unified species adapter hidden");
+        check(SpeciesAbilityAdapterRegistry.get("nestaddon:critter") == null,
+                "disabled unified extension hides nested ability adapter");
+        check(AppearanceAdapterRegistry.get("nestaddon:critter") == null,
+                "disabled unified extension hides nested appearance adapter");
+        check(GeneCoreApi.setExtensionEnabled("nestaddon:species", true), "re-enable unified species extension");
+        check(SpeciesAbilityAdapterRegistry.get("nestaddon:critter") != null
+                && AppearanceAdapterRegistry.get("nestaddon:critter") != null,
+                "re-enabled unified extension restores nested adapters");
+
+        check(GeneCoreApi.uninstallExtension("nestaddon:species", false), "uninstall unified species extension");
+        check(!SpeciesAdapterRegistry.isSupported("nestaddon:critter"), "uninstall removes species adapter");
+        check(SpeciesAbilityAdapterRegistry.get("nestaddon:critter") == null
+                && !SpeciesAbilityAdapterRegistry.hasRegisteredAdapter("nestaddon:critter"),
+                "uninstall physically removes nested ability adapter");
+        check(AppearanceAdapterRegistry.get("nestaddon:critter") == null
+                && !AppearanceAdapterRegistry.isRegistered("nestaddon:critter")
+                && AppearanceAdapterRegistry.registeredSpecies().stream().noneMatch("nestaddon:critter"::equals),
+                "uninstall physically removes nested appearance adapter");
+        check(GeneCoreApi.extensionContributions("nestaddon:species").isEmpty(),
+                "uninstall purges nested adapter ledger rows");
+        check(GeneCoreApi.content().addon("nestaddon").isEmpty(),
+                "uninstalling addon's only descriptor retires AddonInfo");
+    }
+
+    private static void reviewStructuredOverridePriorityParameter() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        ExtensionDescriptor texHighDescriptor = ext("prio:tex_a", "priotexa", "texture", 99);
+        ExtensionDescriptor texLowDescriptor = ext("prio:tex_b", "priotexb", "texture", 1);
+        String key = "prio:stage04:texture";
+        check(ext.texture(texHighDescriptor, TextureTarget.GUI, key, "priotexa:tex.png", 5),
+                "texture with descriptor priority 99 and call priority 5 registered");
+        check(ext.texture(texLowDescriptor, TextureTarget.GUI, key, "priotexb:tex.png", 15),
+                "texture with descriptor priority 1 and call priority 15 registered");
+        check("priotexb:tex.png".equals(OverrideRegistry.resolveTexture(TextureTarget.GUI, key, "fallback")),
+                "texture winner follows call priority, not descriptor priority");
+        check(GeneCoreApi.extensionContributions("prio:tex_a").get(0).priority() == 5
+                && GeneCoreApi.extensionContributions("prio:tex_b").get(0).priority() == 15,
+                "texture ledger reflects call priority");
+
+        ExtensionDescriptor descHighDescriptor = ext("prio:desc_a", "priodesca", "description", 99);
+        ExtensionDescriptor descLowDescriptor = ext("prio:desc_b", "priodescb", "description", 1);
+        String descKey = "prio.stage04.description";
+        check(ext.description(descHighDescriptor, descKey, "Text priority 5", 5),
+                "description with descriptor priority 99 and call priority 5 registered");
+        check(ext.description(descLowDescriptor, descKey, "Text priority 15", 15),
+                "description with descriptor priority 1 and call priority 15 registered");
+        check("Text priority 15".equals(OverrideRegistry.resolveDescription(descKey)),
+                "description winner follows call priority, not descriptor priority");
+        check(GeneCoreApi.extensionContributions("prio:desc_a").get(0).priority() == 5
+                && GeneCoreApi.extensionContributions("prio:desc_b").get(0).priority() == 15,
+                "description ledger reflects call priority");
+    }
+
+    private static void reviewGeneDisableLayersAndEnableLedger() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        ExtensionDescriptor a = ext("gdis:a", "gdisa", "gene", 20);
+        ExtensionDescriptor b = ext("gdis:b", "gdisb", "gene", 10);
+        check(ext.disableGene(a, "glow"), "extension A disable layer applied");
+        check(!ext.disableGene(a, "glow"), "same extension duplicate disable rejected");
+        check(GeneCoreApi.extensionContributions("gdis:a").size() == 1,
+                "duplicate disable does not leave extra ledger row");
+        check(ext.disableGene(b, "glow"), "extension B can hold its own disable layer for same gene");
+        check(GeneCoreApi.extensionContributions("gdis:a").size() == 1
+                && GeneCoreApi.extensionContributions("gdis:b").size() == 1,
+                "both extensions own independent disable layers");
+        check(GeneRegistry.get("glow") == null && GeneRegistry.isDisabled("glow"),
+                "gene hidden while any active disable layer exists");
+        String cidA = GeneCoreApi.extensionContributions("gdis:a").get(0).contributionId();
+        String cidB = GeneCoreApi.extensionContributions("gdis:b").get(0).contributionId();
+
+        check(GeneCoreApi.setExtensionEnabled("gdis:a", false), "disable extension A");
+        check(GeneRegistry.get("glow") == null && GeneRegistry.isDisabled("glow"),
+                "extension B disable layer keeps gene hidden");
+        check(GeneCoreApi.setExtensionEnabled("gdis:b", false), "disable extension B");
+        check(GeneRegistry.get("glow") != null && !GeneRegistry.isDisabled("glow"),
+                "gene visible only after both disable layers inactive");
+        check(GeneCoreApi.setExtensionEnabled("gdis:a", true), "re-enable extension A");
+        check(GeneRegistry.get("glow") == null, "extension A active disable layer hides gene again");
+        check(GeneCoreApi.setExtensionEnabled("gdis:b", true), "re-enable extension B");
+
+        check(GeneRegistry.enableGene("glow"), "enableGene clears disable layers for gene");
+        check(GeneRegistry.get("glow") != null && !GeneRegistry.isDisabled("glow"), "enabled gene visible");
+        check(GeneCoreApi.extensionContributions("gdis:a").isEmpty()
+                && GeneCoreApi.extensionContributions("gdis:b").isEmpty(),
+                "enableGene removes disable layer ledger rows consistently");
+        check(GeneCoreApi.extensionContribution(cidA) == null
+                && GeneCoreApi.extensionContribution(cidB) == null,
+                "enableGene old disable contribution ids no longer resolve");
+        check(GeneCoreApi.setExtensionEnabled("gdis:a", false), "toggle A after enableGene");
+        check(GeneCoreApi.setExtensionEnabled("gdis:a", true), "re-enable A after enableGene");
+        check(GeneRegistry.get("glow") != null && !GeneRegistry.isDisabled("glow"),
+                "toggling old extension state cannot resurrect removed disable layer");
+
+        // External disable before addon effect contribution: effect layer stored while disabled, applied on restore.
+        reset();
+        ExtensionOverrides ext2 = GeneCoreApi.extensions();
+        ExtensionDescriptor preDisable = ext("gdis:pre", "gdispre", "gene", 20);
+        check(ext2.disableGene(preDisable, "glow"), "external disable layer applied before addon");
+        check(GeneRegistry.get("glow") == null, "pre-disabled gene hidden");
+        ExtensionPlatform platform = ExtensionPlatform.getInstance();
+        check(GeneCoreApi.registerAddon(addon("latefx"), ctx -> {
+            check(ctx.addGeneEffect(GeneEffectContribution.of("latefx:glow_fx", "glow",
+                    "attribute", "armor", 0.2f, "late")), "addon effect on disabled gene staged");
+        }), "late effect addon queued");
+        platform.freeze();
+        check(GeneCoreApi.diagnostics().stream().noneMatch(d -> d.isError()),
+                "effect on pre-disabled gene commits without GENE_EFFECT_TARGET_MISSING: " + GeneCoreApi.diagnostics());
+        check(GeneRegistry.get("glow") == null, "gene stays hidden while external disable layer active");
+        check(GeneCoreApi.setExtensionEnabled("gdis:pre", false), "disable external disable-layer extension");
+        GeneDefinition restored = GeneRegistry.get("glow");
+        check(restored != null, "disabling disable-layer extension restores pre-disabled gene");
+        check(hasEffect(restored, "armor"), "late effect layer applies after gene restored");
+        check(GeneCoreApi.setExtensionEnabled("gdis:pre", true), "re-enable external disable layer");
+        check(GeneRegistry.get("glow") == null, "gene hidden again with late effect stored but inactive");
+        check(GeneCoreApi.setExtensionEnabled("gdis:pre", false), "disable external layer again for effect test");
+        String fxExt = contributionExtension("latefx", "gene_effect");
+        check(GeneCoreApi.setExtensionEnabled(fxExt, false), "disable late effect extension");
+        check(!hasEffect(GeneRegistry.get("glow"), "armor"), "late effect layer hidden when its extension disabled");
+        check(GeneCoreApi.setExtensionEnabled(fxExt, true), "re-enable late effect extension");
+        check(hasEffect(GeneRegistry.get("glow"), "armor"), "late effect layer restored with extension");
+    }
+
+    private static void reviewSingleContributionUninstallPhysicalCleanup() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        ExtensionDescriptor patch = ext("uninst:patch", "uninst", "gene", 20);
+        check(ext.patchGene(patch, GenePatch.builder("cow_hide")
+                .addEffect("attribute", "armor", 0.33f, "single").build()), "single patch contribution applied");
+        String cid = GeneCoreApi.extensionContributions("uninst:patch").get(0).contributionId();
+        check(GeneCoreApi.uninstallContribution(cid), "GeneCoreApi single contribution uninstall succeeds");
+        check(GeneCoreApi.extensionContribution(cid) == null
+                && GeneCoreApi.extensionContributions("uninst:patch").isEmpty(),
+                "single uninstall removes ledger row");
+        check(!hasEffect(GeneRegistry.get("cow_hide"), "armor"),
+                "single uninstall physically removes gene patch layer");
+        check(!GeneCoreApi.uninstallContribution(cid), "already uninstalled contribution returns false");
+
+        ExtensionDescriptor texA = ext("uninst:tex_a", "uninsttexa", "texture", 20);
+        ExtensionDescriptor texB = ext("uninst:tex_b", "uninsttexb", "texture", 10);
+        String key = "uninst:stage04:texture";
+        check(ext.texture(texA, TextureTarget.GUI, key, "uninsttexa:tex.png", 20), "texture A applied");
+        check(ext.texture(texB, TextureTarget.GUI, key, "uninsttexb:tex.png", 10), "texture B applied");
+        String texCid = GeneCoreApi.extensionContributions("uninst:tex_a").get(0).contributionId();
+        check(GeneCoreApi.uninstallContribution(texCid), "texture contribution uninstalled");
+        check("uninsttexb:tex.png".equals(OverrideRegistry.resolveTexture(TextureTarget.GUI, key, "fallback")),
+                "single texture uninstall physically removes winner and reveals next candidate");
+        check(GeneCoreApi.extensionContributions("uninst:tex_a").isEmpty(),
+                "texture single uninstall cleans ledger");
+
+        ExtensionPlatform platform = ExtensionPlatform.getInstance();
+        check(GeneCoreApi.registerAddon(addon("uninstaddon"), ctx -> {
+            ExtensionDescriptor d = ext("uninstaddon:species", "uninstaddon", "species", 20);
+            check(ctx.registerSpeciesAdapter(d, SpeciesAdapterSpec.builder("uninstaddon:critter")
+                    .capability(SpeciesAdapterSpec.CAP_BREEDING).build()), "uninstall test species adapter staged");
+        }), "uninstall test addon queued");
+        platform.freeze();
+        check(SpeciesAdapterRegistry.isSupported("uninstaddon:critter"), "species adapter visible before uninstall");
+        String speciesCid = GeneCoreApi.extensionContributions("uninstaddon:species").stream()
+                .filter(c -> "species_adapter".equals(c.contributionType())).findFirst().orElseThrow().contributionId();
+        check(GeneCoreApi.uninstallContribution(speciesCid), "species adapter contribution uninstalled via public API");
+        check(!SpeciesAdapterRegistry.isSupported("uninstaddon:critter"),
+                "species adapter physical entry removed by single contribution uninstall");
+        check(GeneCoreApi.extensionContribution(speciesCid) == null,
+                "species adapter ledger row removed by single contribution uninstall");
+    }
+
+    private static void reviewRejectOnlyActiveDependents() {
+        reset();
+        ExtensionDescriptor base = ext("rej:base", "rejbase", "lifecycle", 10);
+        ExtensionDescriptor dep = ExtensionDescriptor.builder("rej:dep", "rejdep", "1.0.0")
+                .targetSystem("lifecycle").priority(10).dependsOn("rej:base", "1.0.0").build();
+        check(ExtensionRegistry.registerAll(List.of(base, dep)), "dependency pair registered");
+        ExtensionRegistry.DependencyChangeResult activeReject = ExtensionRegistry.setEnabled("rej:base",
+                false, ExtensionRegistry.DependencyPolicy.REJECT);
+        check(!activeReject.success() && activeReject.affected().contains("rej:dep"),
+                "ACTIVE dependent still rejects REJECT policy");
+        check(ExtensionRegistry.setEnabled("rej:dep", false, ExtensionRegistry.DependencyPolicy.CASCADE).success(),
+                "dependent disabled first");
+        ExtensionRegistry.DependencyChangeResult disabledDepReject = ExtensionRegistry.setEnabled("rej:base",
+                false, ExtensionRegistry.DependencyPolicy.REJECT);
+        check(disabledDepReject.success(), "DISABLED dependent no longer blocks REJECT disable");
+        check(ExtensionRegistry.stateOf("rej:base") == ExtensionState.DISABLED
+                && ExtensionRegistry.stateOf("rej:dep") == ExtensionState.DISABLED,
+                "base disabled and dependent remains DISABLED");
+        ExtensionRegistry.DependencyChangeResult repeat = ExtensionRegistry.setEnabled("rej:base",
+                false, ExtensionRegistry.DependencyPolicy.REJECT);
+        check(repeat.success(), "repeated disable of already DISABLED target succeeds");
+    }
+
+    private static void reviewInPlaceReplacementLedgerConsistency() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        ExtensionDescriptor tex = ext("inplace:tex", "inplacetex", "texture", 30);
+        String key = "inplace:stage04:texture";
+        check(ext.texture(tex, TextureTarget.GUI, key, "inplacetex:first.png", 30), "first texture registered");
+        String firstTexCid = GeneCoreApi.extensionContributions("inplace:tex").get(0).contributionId();
+        check(ext.texture(tex, TextureTarget.GUI, key, "inplacetex:second.png", 30),
+                "same extension texture replaced in place");
+        List<ContributionRegistry.Contribution> texRows = GeneCoreApi.extensionContributions("inplace:tex");
+        check(texRows.size() == 1, "same extension texture replacement leaves exactly one ledger row");
+        check(!texRows.get(0).contributionId().equals(firstTexCid)
+                && GeneCoreApi.extensionContribution(firstTexCid) == null,
+                "old texture contribution id unregistered on in-place replacement");
+        check("inplacetex:second.png".equals(OverrideRegistry.resolveTexture(TextureTarget.GUI, key, "fallback")),
+                "texture resolution returns newest entry only");
+
+        ExtensionDescriptor desc = ext("inplace:desc", "inplacedesc", "description", 30);
+        String descKey = "inplace.stage04.description";
+        check(ext.description(desc, descKey, "first", 30), "first description registered");
+        String firstDescCid = GeneCoreApi.extensionContributions("inplace:desc").get(0).contributionId();
+        check(ext.description(desc, descKey, "second", 30), "same extension description replaced in place");
+        List<ContributionRegistry.Contribution> descRows = GeneCoreApi.extensionContributions("inplace:desc");
+        check(descRows.size() == 1 && !descRows.get(0).contributionId().equals(firstDescCid)
+                && GeneCoreApi.extensionContribution(firstDescCid) == null,
+                "description replacement removes old contribution ledger row");
+        check("second".equals(OverrideRegistry.resolveDescription(descKey)), "newest description wins");
+
+        ExtensionDescriptor species = ext("inplace:species", "inplacesp", "species", 20);
+        check(SpeciesAdapterRegistry.register(species, SpeciesAdapterSpec.builder("inplace:critter1")
+                .capability(SpeciesAdapterSpec.CAP_BREEDING).build()), "first species adapter registered");
+        String firstSpeciesCid = GeneCoreApi.extensionContributions("inplace:species").get(0).contributionId();
+        check(SpeciesAdapterRegistry.register(species, SpeciesAdapterSpec.builder("inplace:critter1")
+                .capability(SpeciesAdapterSpec.CAP_SAMPLING).build()), "same extension species adapter replaced");
+        List<ContributionRegistry.Contribution> speciesRows = GeneCoreApi.extensionContributions("inplace:species");
+        check(speciesRows.size() == 1 && !speciesRows.get(0).contributionId().equals(firstSpeciesCid)
+                && GeneCoreApi.extensionContribution(firstSpeciesCid) == null,
+                "species adapter replacement cleans old contribution row");
+        check(SpeciesAdapterRegistry.isSupported("inplace:critter1"), "replacement species adapter remains visible");
+
+        ExtensionDescriptor appearance = ext("inplace:appearance", "inplaceapp", "appearance", 20);
+        check(ExtensionRegistry.register(appearance), "appearance descriptor registered");
+        String appCid1 = ContributionRegistry.register(appearance, "appearance", "appearance_adapter",
+                "inplace:creature", 20);
+        check(!appCid1.isEmpty(), "appearance contribution 1 recorded");
+        AppearanceAdapterRegistry.registerExtension("inplaceapp", appearance.extensionId(), appCid1,
+                new SpeciesAppearanceAdapterSpec("inplace:creature", 1, Set.of(AppearanceLayerSpec.CAP_TINT),
+                        0xFF010101, 0xFF020202, 0xFF030303, List.of()));
+        String appCid2 = ContributionRegistry.register(appearance, "appearance", "appearance_adapter",
+                "inplace:creature", 20);
+        check(!appCid2.isEmpty(), "appearance contribution 2 recorded");
+        AppearanceAdapterRegistry.registerExtension("inplaceapp", appearance.extensionId(), appCid2,
+                new SpeciesAppearanceAdapterSpec("inplace:creature", 1, Set.of(AppearanceLayerSpec.CAP_OVERLAY),
+                        0xFF010101, 0xFF020202, 0xFF030303, List.of()));
+        List<ContributionRegistry.Contribution> appRows = GeneCoreApi.extensionContributions("inplace:appearance");
+        check(appRows.size() == 1 && !appRows.get(0).contributionId().equals(appCid1)
+                && GeneCoreApi.extensionContribution(appCid1) == null,
+                "appearance adapter replacement leaves one ledger row and removes old contribution");
+        check(AppearanceAdapterRegistry.get("inplace:creature").capabilities()
+                .contains(AppearanceLayerSpec.CAP_OVERLAY)
+                && !AppearanceAdapterRegistry.get("inplace:creature").capabilities()
+                .contains(AppearanceLayerSpec.CAP_TINT),
+                "appearance adapter physical entry replaced, not duplicated");
+
+        ExtensionDescriptor ability = ext("inplace:ability", "inplaceabil", "ability", 20);
+        check(ExtensionRegistry.register(ability), "ability descriptor registered");
+        String abCid1 = ContributionRegistry.register(ability, "ability", "species_ability_adapter",
+                "inplace:critter2", 20);
+        SpeciesAbilityAdapterRegistry.registerExtension("inplaceabil", ability.extensionId(), abCid1,
+                SpeciesAbilityAdapterSpec.builder("inplace:critter2").support("thorn_armor").build());
+        String abCid2 = ContributionRegistry.register(ability, "ability", "species_ability_adapter",
+                "inplace:critter2", 20);
+        SpeciesAbilityAdapterRegistry.registerExtension("inplaceabil", ability.extensionId(), abCid2,
+                SpeciesAbilityAdapterSpec.builder("inplace:critter2").support("water_breathing").build());
+        List<ContributionRegistry.Contribution> abRows = GeneCoreApi.extensionContributions("inplace:ability");
+        check(abRows.size() == 1 && !abRows.get(0).contributionId().equals(abCid1)
+                && GeneCoreApi.extensionContribution(abCid1) == null,
+                "species ability adapter replacement leaves one ledger row and removes old contribution");
+        check(SpeciesAbilityAdapterRegistry.get("inplace:critter2").supportedAbilities().contains("water_breathing")
+                && !SpeciesAbilityAdapterRegistry.get("inplace:critter2").supportedAbilities().contains("thorn_armor"),
+                "species ability physical entry replaced, not duplicated");
+    }
+
+    private static void reviewExtendCapabilitiesDeltaAndFallbackProtection() {
+        reset();
+        ExtensionPlatform platform = ExtensionPlatform.getInstance();
+        check(GeneCoreApi.registerAddon(addon("capbase"), ctx -> {
+            check(ctx.registerSpeciesAppearanceAdapter(new SpeciesAppearanceAdapterSpec("capbase:creature", 1,
+                    Set.of(AppearanceLayerSpec.CAP_PROPORTION, AppearanceLayerSpec.CAP_OVERLAY,
+                            AppearanceLayerSpec.CAP_TRANSPARENCY),
+                    0xFF112233, 0xFF445566, 0xFF778899,
+                    List.of(SpeciesAppearanceAdapterSpec.deriveFlag("armor", "horn")))),
+                    "base appearance adapter staged");
+        }), "base appearance addon queued");
+        check(GeneCoreApi.registerAddon(addon("capext"), ctx -> {
+            check(ctx.extendSpeciesAppearanceCapabilities("capbase:creature",
+                    Set.of(AppearanceLayerSpec.CAP_GLOW)), "capability extension staged");
+        }), "capability extension addon queued");
+        platform.freeze();
+        check(GeneCoreApi.diagnostics().stream().noneMatch(d -> d.isError()),
+                "capability extension addons commit cleanly: " + GeneCoreApi.diagnostics());
+        SpeciesAppearanceAdapterSpec both = AppearanceAdapterRegistry.get("capbase:creature");
+        check(both != null && both.capabilities().containsAll(Set.of(AppearanceLayerSpec.CAP_PROPORTION,
+                AppearanceLayerSpec.CAP_OVERLAY, AppearanceLayerSpec.CAP_TRANSPARENCY,
+                AppearanceLayerSpec.CAP_GLOW)), "base and extended capabilities merge dynamically");
+        check(both.palettePrimary() == 0xFF112233 && both.derivedRules().size() == 1,
+                "base palette and derived rules present while base active");
+        String baseExt = contributionExtension("capbase", "appearance_adapter");
+        String extExt = contributionExtension("capext", "appearance_adapter_extend");
+        check(GeneCoreApi.setExtensionEnabled(baseExt, false), "disable base appearance adapter extension");
+        SpeciesAppearanceAdapterSpec fallbackPlusDelta = AppearanceAdapterRegistry.get("capbase:creature");
+        check(fallbackPlusDelta != null && fallbackPlusDelta.capabilities().contains(AppearanceLayerSpec.CAP_GLOW),
+                "capability extension remains active when base disabled");
+        check(!fallbackPlusDelta.capabilities().contains(AppearanceLayerSpec.CAP_PROPORTION)
+                && !fallbackPlusDelta.capabilities().contains(AppearanceLayerSpec.CAP_OVERLAY)
+                && !fallbackPlusDelta.capabilities().contains(AppearanceLayerSpec.CAP_TRANSPARENCY),
+                "capability extension does not retain stale capabilities from disabled base");
+        check(fallbackPlusDelta.palettePrimary() == SpeciesAppearanceAdapterSpec.fallback().palettePrimary()
+                && fallbackPlusDelta.derivedRules().isEmpty(),
+                "capability extension resolves against fallback, not frozen base palette/rules");
+        check(GeneCoreApi.setExtensionEnabled(extExt, false), "disable capability extension");
+        check(AppearanceAdapterRegistry.get("capbase:creature") == null,
+                "both base and extension disabled hides adapter spec");
+        check(GeneCoreApi.setExtensionEnabled(baseExt, true), "enable base only");
+        SpeciesAppearanceAdapterSpec baseOnly = AppearanceAdapterRegistry.get("capbase:creature");
+        check(baseOnly != null && baseOnly.capabilities().contains(AppearanceLayerSpec.CAP_PROPORTION)
+                && !baseOnly.capabilities().contains(AppearanceLayerSpec.CAP_GLOW),
+                "base only has base capabilities without disabled extension delta");
+        check(GeneCoreApi.setExtensionEnabled(extExt, true), "re-enable capability extension");
+        check(AppearanceAdapterRegistry.get("capbase:creature").capabilities()
+                .containsAll(Set.of(AppearanceLayerSpec.CAP_PROPORTION, AppearanceLayerSpec.CAP_GLOW)),
+                "re-enabled extension merges delta with active base again");
+
+        reset();
+        boolean foundationRejected = false;
+        try {
+            AppearanceAdapterRegistry.extendCapabilities("fallbackprobe", "", "", "genecore:fallback",
+                    Set.of(AppearanceLayerSpec.CAP_GLOW));
+        } catch (IllegalArgumentException expected) {
+            foundationRejected = true;
+        }
+        check(foundationRejected, "foundation extendCapabilities rejects fallback target");
+
+        reset();
+        check(GeneCoreApi.registerAddon(addon("fallbackaddon"), ctx -> {
+            check(!ctx.extendSpeciesAppearanceCapabilities("genecore:fallback",
+                    Set.of(AppearanceLayerSpec.CAP_GLOW)), "session rejects fallback capability extension");
+        }), "fallback rejection addon queued");
+        ExtensionPlatform.getInstance().freeze();
+        check(GeneCoreApi.diagnostics().stream().anyMatch(d -> "INVALID_SPECIES_ADAPTER".equals(d.code())),
+                "fallback capability extension diagnostic recorded");
+    }
+
+    private static void reviewRepeatedGeneUpdateSemantics() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        ExtensionDescriptor patch = ext("repeat:patch", "repeatpatch", "gene", 20);
+        check(ext.patchGene(patch, GenePatch.builder("cow_hide")
+                .addEffect("attribute", "armor", 0.10f, "first").build()), "first patch applied");
+        String firstPatchCid = GeneCoreApi.extensionContributions("repeat:patch").get(0).contributionId();
+        check(ext.patchGene(patch, GenePatch.builder("cow_hide")
+                .addEffect("attribute", "armor", 0.25f, "second").build()), "same extension patch replaced");
+        List<ContributionRegistry.Contribution> patchRows = GeneCoreApi.extensionContributions("repeat:patch");
+        check(patchRows.size() == 1 && GeneCoreApi.extensionContribution(firstPatchCid) == null,
+                "repeated patch keeps one ledger contribution and unregisters old id");
+        GeneDefinition patched = GeneRegistry.get("cow_hide");
+        check(patched.effects().stream().filter(e -> "armor".equals(e.target())).count() == 1
+                && Math.abs(patched.effects().stream().filter(e -> "armor".equals(e.target()))
+                        .findFirst().orElseThrow().amount() - 0.25f) < 0.0001f,
+                "repeated patch replaces effect instead of stacking duplicate layers");
+
+        ExtensionDescriptor replace = ext("repeat:replace", "repeatreplace", "gene", 30);
+        check(ext.replaceGene(replace, GeneSpec.builder("glow", "physical")
+                .sourceSpecies("genecore:engineered")
+                .effect("attribute", "first_replacement", 0.4f, "v1").build()), "first replace applied");
+        String firstReplaceCid = GeneCoreApi.extensionContributions("repeat:replace").get(0).contributionId();
+        check(hasEffect(GeneRegistry.get("glow"), "first_replacement"), "first replacement effective");
+        check(ext.replaceGene(replace, GeneSpec.builder("glow", "physical")
+                .sourceSpecies("genecore:engineered")
+                .effect("attribute", "second_replacement", 0.6f, "v2").build()), "same extension replace updated");
+        List<ContributionRegistry.Contribution> replaceRows = GeneCoreApi.extensionContributions("repeat:replace");
+        check(replaceRows.size() == 1 && GeneCoreApi.extensionContribution(firstReplaceCid) == null,
+                "repeated replace keeps one ledger contribution and unregisters old id");
+        GeneDefinition replaced = GeneRegistry.get("glow");
+        check(hasEffect(replaced, "second_replacement") && !hasEffect(replaced, "first_replacement"),
+                "repeated replace uses newest definition rather than keeping old higher-sequence layer");
+    }
+
+    private static void reviewAddonLifecycleAndMetadataCleanup() {
+        reset();
+        ExtensionPlatform platform = ExtensionPlatform.getInstance();
+        check(GeneCoreApi.registerAddon(addon("addonlife"), ctx -> {
+            check(ctx.registerGene(GeneSpec.builder("addonlife:g", "physical")
+                    .sourceSpecies("minecraft:wolf")
+                    .effect("attribute", "movement_speed", 0.15f, "life").build()), "addonlife gene staged");
+        }), "addonlife queued");
+        platform.freeze();
+        check(GeneCoreApi.diagnostics().stream().noneMatch(d -> d.isError()),
+                "addonlife commits cleanly: " + GeneCoreApi.diagnostics());
+        check(GeneCoreApi.content().addon("addonlife").isPresent(), "addonlife AddonInfo present");
+        check(GeneCoreApi.content().addon("addonlife").orElseThrow().status() == AddonInfo.Status.LOADED,
+                "addonlife status LOADED");
+        check(GeneRegistry.get("addonlife:g") != null, "addonlife gene visible");
+        check(!ExtensionRegistry.byOwner("addonlife").isEmpty(), "legacy contribution has owned extension descriptor");
+        ExtensionRegistry.DependencyChangeResult off = GeneCoreApi.setAddonEnabled("addonlife", false,
+                ExtensionRegistry.DependencyPolicy.REJECT);
+        check(off.success(), "addon-level disable succeeds: " + off.code());
+        check(ExtensionRegistry.byOwner("addonlife").stream()
+                .allMatch(s -> s.state() == ExtensionState.DISABLED), "all addon extensions DISABLED");
+        check(GeneRegistry.get("addonlife:g") == null, "addon gene hidden after addon disable");
+        ExtensionRegistry.DependencyChangeResult on = GeneCoreApi.setAddonEnabled("addonlife", true,
+                ExtensionRegistry.DependencyPolicy.CASCADE);
+        check(on.success(), "addon-level enable succeeds: " + on.code());
+        check(ExtensionRegistry.byOwner("addonlife").stream()
+                .allMatch(s -> s.state() == ExtensionState.ACTIVE), "all addon extensions ACTIVE again");
+        check(GeneRegistry.get("addonlife:g") != null, "addon gene visible after addon enable");
+
+        check(GeneCoreApi.uninstallAddon("addonlife", false), "addon-level uninstall succeeds");
+        check(ExtensionRegistry.byOwner("addonlife").isEmpty(), "addon uninstall removes all extensions");
+        check(GeneRegistry.get("addonlife:g") == null, "addon uninstall removes gene content");
+        check(GeneCoreApi.content().addon("addonlife").isEmpty(), "addon uninstall removes AddonInfo");
+        check(GeneCoreApi.extensionContributions().stream().noneMatch(c -> "addonlife".equals(c.ownerModId())),
+                "addon uninstall purges all ledger rows and source metadata");
+        check(platform.addonInfos().stream().noneMatch(info -> "addonlife".equals(info.id())),
+                "platform addonInfos no longer reports LOADED addon");
+
+        reset();
+        check(GeneCoreApi.registerAddon(addon("singleauto"), ctx -> {
+            check(ctx.registerGene(GeneSpec.builder("singleauto:g", "physical")
+                    .sourceSpecies("minecraft:wolf")
+                    .effect("attribute", "movement_speed", 0.1f, "auto").build()), "singleauto gene staged");
+        }), "singleauto queued");
+        platform.freeze();
+        String onlyExt = contributionExtension("singleauto", "gene_definition");
+        check(GeneCoreApi.uninstallExtension(onlyExt, false), "uninstall only extension of singleauto");
+        check(GeneCoreApi.content().addon("singleauto").isEmpty(),
+                "uninstalling last extension retires AddonInfo automatically");
+        check(platform.addonInfos().stream().noneMatch(info -> "singleauto".equals(info.id())),
+                "retired addon no longer present in platform addonInfos");
+    }
+
+    private static void reviewRollbackMixedResourcesCleanup() {
+        reset();
+        ExtensionPlatform platform = ExtensionPlatform.getInstance();
+        check(GeneCoreApi.registerAddon(addon("rollbackmix"), ctx -> {
+            ExtensionDescriptor mechanic = ext("rollbackmix:mechanic", "rollbackmix", "mechanic", 30);
+            check(ctx.extensions().declare(mechanic), "rollbackmix mechanic descriptor staged");
+            check(ctx.extensions().control(mechanic, MechanicPoint.MUTATION_RESULT, ExtensionMode.REPLACE,
+                    c -> MechanicResult.replace("bad")), "rollbackmix mechanic hook staged");
+            ExtensionDescriptor species = ext("rollbackmix:species", "rollbackmix", "species", 20);
+            check(ctx.registerSpeciesAdapter(species, SpeciesAdapterSpec.builder("rollbackmix:critter")
+                    .capability(SpeciesAdapterSpec.CAP_BREEDING).build()), "rollbackmix species adapter staged");
+            ExtensionDescriptor badGene = ext("rollbackmix:bad_gene", "rollbackmix", "gene", 20);
+            check(ctx.extensions().patchGene(badGene, GenePatch.builder("ghost_stage04_fix")
+                    .addEffect("attribute", "armor", 0.1f, "bad").build()), "rollbackmix invalid patch staged");
+        }), "rollbackmix queued");
+        platform.freeze();
+        check(GeneCoreApi.content().addon("rollbackmix").orElseThrow().status() == AddonInfo.Status.REJECTED,
+                "mixed failing addon rejected");
+        check(OverrideRegistry.entries(MechanicPoint.MUTATION_RESULT).stream()
+                .noneMatch(e -> "rollbackmix".equals(e.owner())), "failed commit rollback leaves no mechanic hook");
+        check(!SpeciesAdapterRegistry.isSupported("rollbackmix:critter"),
+                "failed commit rollback leaves no species adapter physical entry");
+        check(ExtensionRegistry.status("rollbackmix:mechanic") == null
+                && ExtensionRegistry.status("rollbackmix:species") == null,
+                "failed commit rollback leaves no extension descriptors");
+        check(ContributionRegistry.byOwner("rollbackmix").isEmpty()
+                && GeneCoreApi.extensionContributions("rollbackmix:mechanic").isEmpty(),
+                "failed commit rollback leaves no ledger or source rows");
+    }
+
+    private static void reviewConcurrentPurgeRegisterAndAddonRegistration() throws Exception {
+        reset();
+        long versionBefore = ContributionRegistry.version();
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            ids.add("purge:ext" + i);
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Boolean>> futures = new ArrayList<>();
+        for (String id : ids) {
+            futures.add(pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                for (int round = 0; round < 4; round++) {
+                    ExtensionDescriptor d = ext(id, "purge", "mechanic", 10);
+                    GeneCoreApi.extensions().control(d, MechanicPoint.MUTATION_RESULT,
+                            ExtensionMode.REPLACE, c -> MechanicResult.replace("purge"));
+                    Thread.yield();
+                }
+                return true;
+            }));
+            futures.add(pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                for (int round = 0; round < 4; round++) {
+                    GeneCoreApi.uninstallExtension(id, false);
+                    Thread.yield();
+                }
+                return true;
+            }));
+        }
+        start.countDown();
+        boolean allCompleted = true;
+        for (Future<Boolean> future : futures) {
+            allCompleted &= future.get(30, TimeUnit.SECONDS);
+        }
+        pool.shutdownNow();
+        check(allCompleted, "concurrent purge/register workers complete without exception");
+        check(ContributionRegistry.version() > versionBefore, "ledger version advances under concurrent purge/register");
+        for (String id : ids) {
+            boolean registered = ExtensionRegistry.isRegistered(id);
+            List<ContributionRegistry.Contribution> rows = GeneCoreApi.extensionContributions(id);
+            long physical = OverrideRegistry.entries(MechanicPoint.MUTATION_RESULT).stream()
+                    .filter(e -> id.equals(e.extensionId())).count();
+            if (registered) {
+                check(rows.size() == 1, "registered extension has exactly one ledger row after race: " + id + " rows=" + rows.size());
+                check(physical == 1, "registered extension has exactly one physical mechanic entry: " + id);
+            } else {
+                check(rows.isEmpty(), "uninstalled extension has no residual ledger row: " + id);
+                check(physical == 0, "uninstalled extension has no residual physical entry: " + id);
+            }
+        }
+
+        // Concurrent registerAddon: distinct ids all survive; duplicate id admits exactly one winner.
+        reset();
+        int addonThreads = 8;
+        int perThreadAddons = 4;
+        ExecutorService addonPool = Executors.newFixedThreadPool(addonThreads);
+        CountDownLatch addonStart = new CountDownLatch(1);
+        List<Future<Boolean>> addonFutures = new ArrayList<>();
+        for (int t = 0; t < addonThreads; t++) {
+            final int threadId = t;
+            addonFutures.add(addonPool.submit(() -> {
+                addonStart.await(5, TimeUnit.SECONDS);
+                boolean ok = true;
+                for (int i = 0; i < perThreadAddons; i++) {
+                    String id = "concaddon" + threadId + "_" + i;
+                    ok &= GeneCoreApi.registerAddon(addon(id), ctx -> { });
+                }
+                return ok;
+            }));
+        }
+        addonStart.countDown();
+        boolean allAddonsRegistered = true;
+        for (Future<Boolean> future : addonFutures) {
+            allAddonsRegistered &= future.get(30, TimeUnit.SECONDS);
+        }
+        addonPool.shutdownNow();
+        check(allAddonsRegistered, "concurrent distinct addon registrations all accepted");
+        ExtensionPlatform platform = ExtensionPlatform.getInstance();
+        platform.freeze();
+        check(platform.addonInfos().size() == addonThreads * perThreadAddons,
+                "concurrent addon registration preserves every AddonInfo; count=" + platform.addonInfos().size());
+
+        reset();
+        int dupThreads = 6;
+        ExecutorService dupPool = Executors.newFixedThreadPool(dupThreads);
+        CountDownLatch dupStart = new CountDownLatch(1);
+        List<Future<Boolean>> dupFutures = new ArrayList<>();
+        for (int t = 0; t < dupThreads; t++) {
+            dupFutures.add(dupPool.submit(() -> {
+                dupStart.await(5, TimeUnit.SECONDS);
+                return GeneCoreApi.registerAddon(addon("dupaddon"), ctx -> { });
+            }));
+        }
+        dupStart.countDown();
+        int accepted = 0;
+        for (Future<Boolean> future : dupFutures) {
+            if (future.get(30, TimeUnit.SECONDS)) {
+                accepted++;
+            }
+        }
+        dupPool.shutdownNow();
+        check(accepted == 1, "concurrent duplicate addon registration accepts exactly one winner; accepted=" + accepted);
+        check(GeneCoreApi.diagnostics().stream().anyMatch(d -> "DUPLICATE_ADDON".equals(d.code())),
+                "duplicate addon registration diagnostic recorded");
     }
 
     private static void concurrentRegistrationAndDuplicateOperations() throws Exception {

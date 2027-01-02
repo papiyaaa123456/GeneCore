@@ -6,11 +6,13 @@ package com.genecore.api;
  * entity/GUI/overlay textures, translated descriptions, and gameplay mechanics at well-defined
  * {@link MechanicPoint}s.
  *
- * <p>Registration is deterministic: higher {@code priority} wins; equal priorities are resolved
- * by addon load order (later loaded wins), then by registration order. Addon-scoped overrides are
- * staged during {@link GeneCoreAddon#register(AddonContext)} through {@link AddonContext#extensions()}
- * and committed only when the addon passes validation; {@link GeneCoreApi#extensions()} is the
- * always-available global bus for lightweight integration mods and registers immediately.</p>
+ * <p>Registration is deterministic: higher {@code priority} wins. Legacy addon/global overrides
+ * resolve equal priorities by addon load order (later loaded wins) then registration order, while
+ * descriptor-based structured controls use priority -> extensionId -> registration sequence.
+ * Addon-scoped overrides are staged during {@link GeneCoreAddon#register(AddonContext)} through
+ * {@link AddonContext#extensions()} and committed only when the addon passes validation;
+ * {@link GeneCoreApi#extensions()} is the always-available global bus for lightweight integration
+ * mods and registers immediately.</p>
  */
 public interface ExtensionOverrides {
     /** No-op instance used as the default on {@link AddonContext#extensions()}. */

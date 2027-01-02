@@ -58,6 +58,22 @@ public final class AppearanceTraitRegistry {
         }
     }
 
+    public static synchronized void removeContribution(String contributionId) {
+        boolean changed = false;
+        for (String id : new ArrayList<>(EXTENSION_IDS)) {
+            if (contributionId.equals(CONTRIBUTIONS.get(id))) {
+                TRAITS.remove(id);
+                EXTENSION_IDS.remove(id);
+                CONTRIBUTIONS.remove(id);
+                OWNERS.remove(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
     private static String tex(String name) {
         return "genecore:textures/entity/" + name;
     }
@@ -68,6 +84,7 @@ public final class AppearanceTraitRegistry {
 
     static {
         ContributionRegistry.registerCleanupHook(AppearanceTraitRegistry::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(AppearanceTraitRegistry::removeContribution);
         ContributionRegistry.registerChangeListener(AppearanceTraitRegistry::bumpVersion);
         registerBuiltin(AppearanceTraitSpec.builder("chicken_feather").priority(40)
                 .flag("feather")

@@ -34,6 +34,7 @@ public final class PhenotypeContributors {
 
     static {
         ContributionRegistry.registerCleanupHook(PhenotypeContributors::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(PhenotypeContributors::removeContribution);
         ContributionRegistry.registerChangeListener(PhenotypeContributors::bumpVersion);
     }
 
@@ -50,6 +51,22 @@ public final class PhenotypeContributors {
         while (iterator.hasNext()) {
             Map.Entry<String, Entry> mapEntry = iterator.next();
             if (extensionId.equals(mapEntry.getValue().extensionId())) {
+                iterator.remove();
+                EXTENSION_IDS.remove(mapEntry.getKey());
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
+    public static synchronized void removeContribution(String contributionId) {
+        boolean changed = false;
+        Iterator<Map.Entry<String, Entry>> iterator = ENTRIES.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<String, Entry> mapEntry = iterator.next();
+            if (contributionId.equals(mapEntry.getValue().contributionId())) {
                 iterator.remove();
                 EXTENSION_IDS.remove(mapEntry.getKey());
                 changed = true;

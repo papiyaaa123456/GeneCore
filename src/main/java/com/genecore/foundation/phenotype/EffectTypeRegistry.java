@@ -42,6 +42,7 @@ public final class EffectTypeRegistry {
                         EffectCombineRule.UNIQUE, EffectCombineRule.MAX, EffectCombineRule.MIN),
                 EffectCombineRule.ADD, "genecore:metabolism"));
         ContributionRegistry.registerCleanupHook(EffectTypeRegistry::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(EffectTypeRegistry::removeContribution);
         ContributionRegistry.registerChangeListener(EffectTypeRegistry::bumpVersion);
     }
 
@@ -65,6 +66,22 @@ public final class EffectTypeRegistry {
         boolean changed = false;
         for (String id : new ArrayList<>(EXTENSION_IDS)) {
             if (extensionId.equals(OWNERS.get(id))) {
+                TYPES.remove(id);
+                EXTENSION_IDS.remove(id);
+                CONTRIBUTIONS.remove(id);
+                OWNERS.remove(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
+    public static synchronized void removeContribution(String contributionId) {
+        boolean changed = false;
+        for (String id : new ArrayList<>(EXTENSION_IDS)) {
+            if (contributionId.equals(CONTRIBUTIONS.get(id))) {
                 TYPES.remove(id);
                 EXTENSION_IDS.remove(id);
                 CONTRIBUTIONS.remove(id);

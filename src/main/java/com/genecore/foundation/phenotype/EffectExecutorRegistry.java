@@ -24,6 +24,7 @@ public final class EffectExecutorRegistry {
 
     static {
         ContributionRegistry.registerCleanupHook(EffectExecutorRegistry::removeExtension);
+        ContributionRegistry.registerContributionCleanupHook(EffectExecutorRegistry::removeContribution);
         ContributionRegistry.registerChangeListener(EffectExecutorRegistry::bumpVersion);
     }
 
@@ -47,6 +48,22 @@ public final class EffectExecutorRegistry {
         boolean changed = false;
         for (String id : new ArrayList<>(EXTENSION_IDS)) {
             if (extensionId.equals(OWNERS.get(id))) {
+                EXECUTORS.remove(id);
+                EXTENSION_IDS.remove(id);
+                CONTRIBUTIONS.remove(id);
+                OWNERS.remove(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
+    public static synchronized void removeContribution(String contributionId) {
+        boolean changed = false;
+        for (String id : new ArrayList<>(EXTENSION_IDS)) {
+            if (contributionId.equals(CONTRIBUTIONS.get(id))) {
                 EXECUTORS.remove(id);
                 EXTENSION_IDS.remove(id);
                 CONTRIBUTIONS.remove(id);

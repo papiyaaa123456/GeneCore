@@ -158,6 +158,23 @@ public final class GeneCoreApi {
         return com.genecore.foundation.extension.ContributionRegistry.setEnabled(contributionId, enabled);
     }
 
+    /** Stage 04: uninstall one contribution and physically clean its resource entry. */
+    public static boolean uninstallContribution(String contributionId) {
+        return com.genecore.foundation.extension.ContributionRegistry.uninstallContribution(contributionId);
+    }
+
+    /** Stage 04: addon-level enable/disable across all descriptors owned by the addon. */
+    public static com.genecore.foundation.extension.ExtensionRegistry.DependencyChangeResult setAddonEnabled(
+            String addonId, boolean enabled,
+            com.genecore.foundation.extension.ExtensionRegistry.DependencyPolicy policy) {
+        return ExtensionPlatform.getInstance().setAddonEnabled(addonId, enabled, policy);
+    }
+
+    /** Stage 04: addon-level uninstall; removes extensions, resources, session and AddonInfo. */
+    public static boolean uninstallAddon(String addonId, boolean cascade) {
+        return ExtensionPlatform.getInstance().uninstallAddon(addonId, cascade);
+    }
+
     /** Stage 04: equal-priority competing active contributions for diagnostics. */
     public static List<com.genecore.foundation.extension.ContributionRegistry.ContributionConflict>
             contributionConflicts() {
