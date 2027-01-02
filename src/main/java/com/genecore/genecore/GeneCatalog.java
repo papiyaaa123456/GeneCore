@@ -121,8 +121,6 @@ public final class GeneCatalog {
     public static final String FROST_ADAPTATION = "frost_adaptation";
     public static final Set<String> STAGE13_GENE_IDS = Set.of(LUMINOUS, THORN_ARMOR, FROST_ADAPTATION);
 
-    private static final Map<String, Gene> GENES = new LinkedHashMap<>();
-    private static final List<Gene> MUTATIONS = new ArrayList<>();
     // volatile: read by GeneRegistry.ensureBootstrapped without holding the GeneCatalog monitor
     private static volatile boolean bootstrapped = false;
 
@@ -130,6 +128,8 @@ public final class GeneCatalog {
         // Stage 19: foundation registry gets its built-in gene library from this catalog.
         GeneRegistry.setBootstrapper(GeneCatalog::bootstrapGenes);
         bootstrapGenes();
+        // Complete the foundation bootstrap once and capture the immutable core baseline.
+        GeneRegistry.size();
     }
 
     private GeneCatalog() {
@@ -409,41 +409,55 @@ public final class GeneCatalog {
     }
 
     /**
-     * Registers a gene: legacy catalog map plus the unified foundation registry (single definition
-     * source, mirrored as {@link GeneDefinition}).
+     * Legacy authoring entry point. The built-in library is authored once as {@link Gene} literals
+     * during bootstrap, but no legacy map is kept: every register/get/all call reads or writes the
+     * single authoritative {@link GeneRegistry}.
      */
     public static synchronized void register(Gene gene) {
-        GENES.put(gene.id(), gene);
-        if (gene.mutation() && MUTATIONS.stream().noneMatch(existing -> existing.id().equals(gene.id()))) {
-            MUTATIONS.add(gene);
+        if (gene == null) {
+            return;
         }
         GeneRegistry.register(gene.definition());
     }
 
-    /** Resolves a gene by path id or full id ({@code genecore:chicken_feather}). */
-    public static Gene get(String id) {
-        if (id == null) {
+    /** Adapts an authoritative definition into the legacy read-only {@link Gene} view. */
+    public static Gene toGene(GeneDefinition definition) {
+        if (definition == null) {
             return null;
         }
-        String path = normalize(id);
-        return GENES.get(path);
+        return new Gene(definition.id(), definition.sourceSpecies(),
+                GeneType.byKey(definition.category().name()), definition.compatibleSpecies(),
+                definition.conflicts(), definition.bandSize(), definition.bandColor(),
+                definition.mutationOnly(), definition.metadata());
+    }
+
+    /** Resolves a gene by path id or full id ({@code genecore:chicken_feather}). */
+    public static Gene get(String id) {
+        return toGene(GeneRegistry.get(id));
     }
 
     public static boolean exists(String id) {
-        return get(id) != null;
+        return GeneRegistry.exists(id);
     }
 
     public static String normalize(String id) {
-        int idx = id.indexOf(':');
-        return idx >= 0 ? id.substring(idx + 1) : id;
+        return GeneRegistry.normalize(id);
     }
 
     public static Collection<Gene> all() {
-        return Collections.unmodifiableCollection(GENES.values());
+        List<Gene> list = new ArrayList<>();
+        for (GeneDefinition definition : GeneRegistry.all()) {
+            list.add(toGene(definition));
+        }
+        return Collections.unmodifiableList(list);
     }
 
     public static List<Gene> mutations() {
-        return Collections.unmodifiableList(MUTATIONS);
+        List<Gene> list = new ArrayList<>();
+        for (GeneDefinition definition : GeneRegistry.mutations()) {
+            list.add(toGene(definition));
+        }
+        return Collections.unmodifiableList(list);
     }
 
     /** Canonical foundation definition of a gene (resolved through the unified registry). */
@@ -453,20 +467,18 @@ public final class GeneCatalog {
 
     /**
      * Pool used by the 4% random mutation roll during breeding: mutation-only genes plus the six
-     * Stage-3 core genes, so cultivated animals can also randomly mutate a missing core gene.
+     * Stage-3 core genes and Stage-13 variant genes. Derived from the unified registry on demand.
      */
     public static List<Gene> mutationPool() {
-        List<Gene> pool = new ArrayList<>(MUTATIONS);
-        for (String id : CORE_GENE_IDS) {
-            Gene gene = GENES.get(id);
-            if (gene != null) {
-                pool.add(gene);
-            }
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        for (GeneDefinition definition : GeneRegistry.mutations()) {
+            ids.add(definition.id());
         }
-        // Stage 13: variant genes join the existing pool and inherit the same probability,
-        // species-compatibility and per-chunk limits as every other mutation candidate.
-        for (String id : List.of(LUMINOUS, THORN_ARMOR, FROST_ADAPTATION)) {
-            Gene gene = GENES.get(id);
+        ids.addAll(CORE_GENE_IDS);
+        ids.addAll(STAGE13_GENE_IDS);
+        List<Gene> pool = new ArrayList<>();
+        for (String id : ids) {
+            Gene gene = get(id);
             if (gene != null) {
                 pool.add(gene);
             }
@@ -483,23 +495,13 @@ public final class GeneCatalog {
     /** Natural (non-mutation) genes whose source species matches the given entity type id. */
     public static List<Gene> naturalGenesOf(String speciesId) {
         List<Gene> list = new ArrayList<>();
-        for (Gene g : GENES.values()) {
-            if (!g.mutation() && g.sourceSpecies().equals(speciesId)) {
-                list.add(g);
-            }
+        for (GeneDefinition definition : GeneRegistry.naturalGenesOf(speciesId)) {
+            list.add(toGene(definition));
         }
         return list;
     }
 
     public static int indexOf(String id) {
-        int i = 0;
-        String path = normalize(id);
-        for (String key : GENES.keySet()) {
-            if (key.equals(path)) {
-                return i;
-            }
-            i++;
-        }
-        return Integer.MAX_VALUE;
+        return GeneRegistry.indexOf(id);
     }
 }

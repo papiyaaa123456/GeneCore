@@ -153,8 +153,8 @@ public final class GeneCoreStage22ExtensionLogicTest {
         ExtensionPlatform platform = reset();
         check(!GeneCoreApi.isFrozen(), "platform starts unfrozen after reset");
         eq(0, GeneCoreApi.addons().size(), "no addons registered");
-        eq(48, GeneRegistry.size(), "48 core genes bootstrapped for v1.0 P1");
-        eq(48, GeneCoreApi.content().count(ContentType.GENE), "content index lists 48 core genes");
+        eq(50, GeneRegistry.size(), "50 core genes bootstrapped for v1.0 P1");
+        eq(50, GeneCoreApi.content().count(ContentType.GENE), "content index lists 50 core genes");
         check(GeneCoreApi.content().contains(ContentType.GENE, "glow"), "core glow gene exists");
         check(GeneCoreApi.content().originOf(ContentType.GENE, "genecore:glow").map(ContentOrigin::core).orElse(false),
                 "core gene prefixed lookup resolves core origin");
@@ -179,7 +179,7 @@ public final class GeneCoreStage22ExtensionLogicTest {
         check(!GeneCoreApi.registerAddon(descriptor("lateaddon", "1.0.0"), ctx -> {
         }), "late addon rejected after freeze");
         check(hasDiag("lateaddon", "PLATFORM_FROZEN"), "late addon reports PLATFORM_FROZEN");
-        eq(48, GeneRegistry.coreSnapshot().size(), "core snapshot contains 48 genes");
+        eq(50, GeneRegistry.coreSnapshot().size(), "core snapshot contains 50 genes");
     }
 
     // Scenario 2: simple addon registers a new gene recognised by host registry and content index.
@@ -218,7 +218,7 @@ public final class GeneCoreStage22ExtensionLogicTest {
         check(GeneCoreApi.content().originOf(ContentType.GENE, "addonone:venom_gland")
                 .map(origin -> origin.id().equals("addonone") && !origin.core()).orElse(false), "addon gene origin is addonone");
         check(GeneCoreApi.content().contains(ContentType.GENE_CATEGORY, "addonone:venom"), "addon category indexed");
-        eq(49, GeneCoreApi.content().count(ContentType.GENE), "content index combines 48 core and 1 addon gene");
+        eq(51, GeneCoreApi.content().count(ContentType.GENE), "content index combines 50 core and 1 addon gene");
         eq("addonone:venom_gland", GeneRegistry.normalize("addonone:venom_gland"), "normalize keeps external namespace");
         eq("glow", GeneRegistry.normalize("genecore:glow"), "normalize still strips genecore prefix");
         check(GeneCoreApi.content().tagsFor("addonone:venom_gland").isEmpty(), "no unexpected tag");
@@ -312,7 +312,7 @@ public final class GeneCoreStage22ExtensionLogicTest {
         check(GeneCoreApi.content().originOf(ContentType.GENE_EFFECT, "addonb:aura_b")
                 .map(origin -> origin.id().equals("addonb")).orElse(false), "B contribution origin tracked");
         eq(2, GeneCoreApi.content().count(ContentType.GENE_EFFECT), "two contributions indexed");
-        eq(48, GeneRegistry.coreSnapshot().size(), "core snapshot size stable after contributions");
+        eq(50, GeneRegistry.coreSnapshot().size(), "core snapshot size stable after contributions");
     }
 
     // Scenario 5: chain, version range, missing dependency, cycle and host dependency.
@@ -708,7 +708,7 @@ public final class GeneCoreStage22ExtensionLogicTest {
             check(info(id) != null && info(id).status() == AddonInfo.Status.LOADED, "protect addon loaded " + id);
         }
         ExtensionPlatform.verifyCoreProtection();
-        eq(48, GeneRegistry.coreSnapshot().size(), "core snapshot count still 48");
+        eq(50, GeneRegistry.coreSnapshot().size(), "core snapshot count still 50");
         for (Map.Entry<String, Integer> entry : before.entrySet()) {
             GeneDefinition definition = GeneRegistry.get(entry.getKey());
             check(definition != null, "core gene still exists: " + entry.getKey());
@@ -716,7 +716,7 @@ public final class GeneCoreStage22ExtensionLogicTest {
                 check(definition.effects().size() >= entry.getValue(), "core effects never removed: " + entry.getKey());
             }
         }
-        check(GeneCoreApi.content().count(ContentType.GENE) == 51, "48 core plus 3 addon genes indexed");
+        check(GeneCoreApi.content().count(ContentType.GENE) == 53, "50 core plus 3 addon genes indexed");
         check(GeneRegistry.coreSnapshot().keySet().stream().noneMatch(id -> id.contains(":")), "core snapshot contains only core ids");
         check(GeneRegistry.externalIds().size() == 3, "three external ids tracked");
         check(GeneCoreApi.diagnostics().stream().noneMatch(Diagnostic::isError), "multi-addon load has no errors");

@@ -11,22 +11,27 @@ import java.util.Set;
 
 import com.genecore.foundation.core.GeneCategory;
 import com.genecore.foundation.core.GeneEffect;
+import com.genecore.foundation.expression.ExpressionCache;
 
 /**
- * Unified, fixed gene registry (plan A: fixed gene library).
+ * Single authoritative gene definition registry.
  *
- * <p>The registry is a passive store: the legacy {@code GeneCatalog} installs itself as bootstrapper
- * and registers the 48 built-in {@link GeneDefinition}s once. Foundation services resolve genes only
- * through this registry - no machine or entity keeps its own hard-coded gene table.</p>
+ * <p>{@code GeneCatalog} installs itself only as the bootstrapper that registers the built-in
+ * definitions once; after bootstrap {@code GeneCatalog} is a thin facade over this registry.
+ * External addon genes are namespaced and isolated from the core snapshot. Once frozen the
+ * registry rejects further writes until {@link #resetExtensions()} is called.</p>
  */
 public final class GeneRegistry {
     private static final Map<String, GeneDefinition> DEFINITIONS = new LinkedHashMap<>();
+    private static final Map<String, GeneDefinition> CORE_BASELINE = new LinkedHashMap<>();
     /** Stage 22: ids registered by addons; removed again by {@link #resetExtensions()}. */
     private static final Set<String> EXTERNAL_IDS = new LinkedHashSet<>();
     // volatile: bootstrap state is read by worker/server threads without taking the registry lock
     private static volatile Runnable bootstrapper;
     private static volatile boolean bootstrapping;
     private static volatile boolean bootstrapped;
+    private static volatile boolean frozen;
+    private static volatile long version = 1L;
 
     private GeneRegistry() {
     }
@@ -67,41 +72,56 @@ public final class GeneRegistry {
             synchronized (GeneRegistry.class) {
                 bootstrapping = false;
                 bootstrapped = true;
+                if (CORE_BASELINE.isEmpty()) {
+                    CORE_BASELINE.putAll(DEFINITIONS);
+                }
             }
         }
     }
 
-    /** Registers (or replaces, keeping registration order) a gene definition. */
+    /** Registers (or replaces, keeping registration order) a core gene definition. */
     public static synchronized void register(GeneDefinition definition) {
         if (definition == null || definition.id().isEmpty()) {
             return;
         }
-        DEFINITIONS.put(definition.id(), definition);
+        if (frozen && !bootstrapping) {
+            throw new IllegalStateException("gene registry is frozen; cannot register " + definition.id());
+        }
+        GeneDefinition previous = DEFINITIONS.put(definition.id(), definition);
+        if (!definition.equals(previous)) {
+            touch();
+        }
     }
 
     /**
      * Stage 22: registers an addon-owned gene definition. External ids keep their namespace and may
-     * never shadow a core or previously registered definition. Returns false on conflict.
+     * never shadow a core or previously registered definition. Returns false on conflict or when
+     * the registry is frozen.
      */
     public static synchronized boolean registerExternal(GeneDefinition definition) {
         ensureBootstrapped();
-        if (definition == null || definition.id().isEmpty() || definition.id().indexOf(':') < 0) {
+        if (frozen || definition == null || definition.id().isEmpty() || definition.id().indexOf(':') < 0) {
             return false;
         }
-        if (DEFINITIONS.containsKey(definition.id())) {
+        if (definition.id().startsWith("genecore:") || DEFINITIONS.containsKey(definition.id())) {
             return false;
         }
         DEFINITIONS.put(definition.id(), definition);
         EXTERNAL_IDS.add(definition.id());
+        touch();
         return true;
     }
 
     /**
      * Stage 22: appends extension effects to an existing gene. Core effects are always preserved and
-     * no existing effect is removed; addon contributions combine additively.
+     * no existing effect is removed; addon contributions combine additively. Returns false when
+     * frozen or the gene does not exist.
      */
     public static synchronized boolean addEffectsAdditive(String geneId, List<GeneEffect> extra) {
         ensureBootstrapped();
+        if (frozen) {
+            return false;
+        }
         GeneDefinition definition = get(geneId);
         if (definition == null) {
             return false;
@@ -126,10 +146,16 @@ public final class GeneRegistry {
                 definition.category(), definition.compatibleSpecies(), definition.conflicts(),
                 definition.bandSize(), definition.bandColor(), definition.mutationOnly(), updated);
         DEFINITIONS.put(definition.id(), replacement);
+        touch();
         return true;
     }
 
-    /** Stage 22: immutable snapshot of core (non-addon) gene definitions keyed by id. */
+    private static void touch() {
+        version++;
+        ExpressionCache.shared().clear();
+    }
+
+    /** Immutable snapshot of core (non-addon) gene definitions keyed by id. */
     public static synchronized Map<String, GeneDefinition> coreSnapshot() {
         ensureBootstrapped();
         Map<String, GeneDefinition> snapshot = new LinkedHashMap<>();
@@ -146,12 +172,59 @@ public final class GeneRegistry {
         return List.copyOf(EXTERNAL_IDS);
     }
 
-    /** Stage 22: removes all addon-registered genes and restored core definitions on reload. */
+    /** Registry mutation version; participates in phenotype caches. */
+    public static synchronized long version() {
+        return version;
+    }
+
+    public static synchronized boolean isFrozen() {
+        return frozen;
+    }
+
+    /** Freezes the registry after addon commit; further writes are rejected until reset. */
+    public static synchronized void freeze() {
+        ensureBootstrapped();
+        frozen = true;
+    }
+
+    /** Testing/reload hook: clears external genes, restores core baseline and unfreezes. */
     public static synchronized void resetExtensions() {
-        for (String id : EXTERNAL_IDS) {
-            DEFINITIONS.remove(id);
+        ensureBootstrapped();
+        Set<String> baselineIds = new LinkedHashSet<>(CORE_BASELINE.keySet());
+        DEFINITIONS.keySet().removeIf(id -> !baselineIds.contains(id));
+        for (Map.Entry<String, GeneDefinition> entry : CORE_BASELINE.entrySet()) {
+            DEFINITIONS.put(entry.getKey(), entry.getValue());
         }
         EXTERNAL_IDS.clear();
+        frozen = false;
+        touch();
+    }
+
+    /** Atomic distinct snapshot of the full registry state used to roll back a failed addon commit. */
+    public record Snapshot(Map<String, GeneDefinition> definitions, Set<String> externalIds,
+            long version, boolean frozen) {
+        public Snapshot {
+            definitions = Collections.unmodifiableMap(new LinkedHashMap<>(definitions));
+            externalIds = Collections.unmodifiableSet(new LinkedHashSet<>(externalIds));
+        }
+    }
+
+    public static synchronized Snapshot snapshotState() {
+        ensureBootstrapped();
+        return new Snapshot(new LinkedHashMap<>(DEFINITIONS), new LinkedHashSet<>(EXTERNAL_IDS), version, frozen);
+    }
+
+    public static synchronized void restoreState(Snapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        DEFINITIONS.clear();
+        DEFINITIONS.putAll(snapshot.definitions());
+        EXTERNAL_IDS.clear();
+        EXTERNAL_IDS.addAll(snapshot.externalIds());
+        version = snapshot.version();
+        frozen = snapshot.frozen();
+        ExpressionCache.shared().clear();
     }
 
     /** Strips the {@code genecore:} namespace (null-safe). */

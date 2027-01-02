@@ -40,8 +40,7 @@ implements ConfigQuery {
             return false;
         }
         if (this.schemas.containsKey(schemaId)) {
-            Diagnostic conflict = Diagnostic.error("DUPLICATE_CONFIG_SCHEMA", origin == null ? "config" : origin.id(), schemaId);
-            this.conflicts.add(conflict);
+            // Validation is a pure pre-flight check; only register() records the duplicate conflict.
             ConfigRegistry.addError(out, "DUPLICATE_CONFIG_SCHEMA", origin, "config schema already registered: " + schemaId);
             return false;
         }
@@ -77,6 +76,10 @@ implements ConfigQuery {
     }
 
     public boolean register(ConfigSchemaSpec spec, ContentOrigin origin, boolean addon, List<Diagnostic> out) {
+        if (spec != null && this.schemas.containsKey(spec.schemaId())) {
+            this.conflicts.add(Diagnostic.error("DUPLICATE_CONFIG_SCHEMA",
+                    origin == null ? "config" : origin.id(), spec.schemaId()));
+        }
         if (!this.validate(spec, origin, addon, out)) {
             return false;
         }
@@ -94,6 +97,46 @@ implements ConfigQuery {
         this.schemas.clear();
         this.conflicts.clear();
         this.validationDiagnostics.clear();
+    }
+
+    /** Package-private snapshot used by {@link ExtensionPlatform} to roll back a failed commit batch. */
+    static final class Snapshot {
+        final Map<String, SchemaHolder> schemas = new LinkedHashMap<>();
+        final List<Diagnostic> conflicts = new ArrayList<>();
+        final List<Diagnostic> validationDiagnostics = new ArrayList<>();
+
+        Snapshot(Map<String, SchemaHolder> schemas, List<Diagnostic> conflicts,
+                List<Diagnostic> validationDiagnostics) {
+            for (Map.Entry<String, SchemaHolder> entry : schemas.entrySet()) {
+                SchemaHolder source = entry.getValue();
+                SchemaHolder copy = new SchemaHolder(source.spec, source.origin);
+                copy.values.clear();
+                copy.values.putAll(source.values);
+                this.schemas.put(entry.getKey(), copy);
+            }
+            this.conflicts.addAll(conflicts);
+            this.validationDiagnostics.addAll(validationDiagnostics);
+        }
+    }
+
+    Snapshot snapshotState() {
+        return new Snapshot(this.schemas, this.conflicts, this.validationDiagnostics);
+    }
+
+    void restoreState(Snapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        this.clear();
+        for (Map.Entry<String, SchemaHolder> entry : snapshot.schemas.entrySet()) {
+            SchemaHolder source = entry.getValue();
+            SchemaHolder copy = new SchemaHolder(source.spec, source.origin);
+            copy.values.clear();
+            copy.values.putAll(source.values);
+            this.schemas.put(entry.getKey(), copy);
+        }
+        this.conflicts.addAll(snapshot.conflicts);
+        this.validationDiagnostics.addAll(snapshot.validationDiagnostics);
     }
 
     private String fullKey(String schemaId, String key) {

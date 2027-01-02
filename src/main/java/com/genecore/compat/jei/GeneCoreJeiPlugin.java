@@ -79,6 +79,10 @@ public class GeneCoreJeiPlugin implements IModPlugin {
             RecipeType.create("genecore", "protein_synthesis", RecipeSpectrum.ProteinEntry.class);
     public static final RecipeType<BioFuel.FuelView> BIO_GENERATOR =
             RecipeType.create("genecore", "bio_generator", BioFuel.FuelView.class);
+    public static final RecipeType<RecipeSpectrum.BioProductionEntry> BIO_PRODUCTION =
+            RecipeType.create("genecore", "bio_production", RecipeSpectrum.BioProductionEntry.class);
+    public static final RecipeType<RecipeSpectrum.MatingEntry> MATING_CHAMBER =
+            RecipeType.create("genecore", "mating_chamber", RecipeSpectrum.MatingEntry.class);
     public static final RecipeType<UnifiedCraftingRecipe> UNIFIED_CRAFTING =
             RecipeType.create("genecore", "unified_crafting", UnifiedCraftingRecipe.class);
 
@@ -191,6 +195,12 @@ public class GeneCoreJeiPlugin implements IModPlugin {
                 new Category<>(BIO_GENERATOR, Component.translatable("container.genecore.bio_generator"),
                         gui.createDrawableItemStack(new ItemStack(ModBlocks.BIO_GENERATOR.get())), 204, 46,
                         GeneCoreJeiPlugin::layoutBioGenerator, GeneCoreJeiPlugin::drawBioGenerator),
+                new Category<>(BIO_PRODUCTION, Component.translatable("container.genecore.bio_production_chamber"),
+                        gui.createDrawableItemStack(new ItemStack(ModBlocks.BIO_PRODUCTION_CHAMBER.get())), 220, 86,
+                        GeneCoreJeiPlugin::layoutBioProduction, GeneCoreJeiPlugin::drawBioProduction),
+                new Category<>(MATING_CHAMBER, Component.translatable("container.genecore.mating_chamber"),
+                        gui.createDrawableItemStack(new ItemStack(ModBlocks.MATING_CHAMBER.get())), 220, 94,
+                        GeneCoreJeiPlugin::layoutMating, GeneCoreJeiPlugin::drawMating),
                 new Category<>(UNIFIED_CRAFTING, Component.translatable("container.genecore.unified_crafting"),
                         gui.createDrawableItemStack(new ItemStack(ModItems.EMBRYO.get())), 200, 68,
                         GeneCoreJeiPlugin::layoutUnifiedCrafting, GeneCoreJeiPlugin::drawUnifiedCrafting));
@@ -355,6 +365,39 @@ public class GeneCoreJeiPlugin implements IModPlugin {
         }
     }
 
+    private static void layoutBioProduction(IRecipeLayoutBuilder builder, RecipeSpectrum.BioProductionEntry entry) {
+        builder.addInputSlot(2, 10).addItemStack(entry.creature());
+        builder.addInputSlot(24, 10).addItemStack(entry.water());
+        builder.addOutputSlot(160, 10).addItemStack(entry.output());
+    }
+
+    private static void drawBioProduction(RecipeSpectrum.BioProductionEntry entry, IRecipeSlotsView slots,
+            GuiGraphics graphics, double mouseX, double mouseY) {
+        drawText(graphics, Component.literal("→"), 58, 12);
+        drawText(graphics, Component.literal(entry.energyPerCycle() + " FE · "
+                + formatSeconds(entry.cycleTicks()) + "s"), 4, 34);
+        drawText(graphics, Component.translatable("gui.genecore.jei.photosynthesis.rule"), 4, 46);
+        drawText(graphics, productLabel(entry.output()), 4, 64);
+    }
+
+    private static void layoutMating(IRecipeLayoutBuilder builder, RecipeSpectrum.MatingEntry entry) {
+        builder.addInputSlot(2, 10).addItemStack(entry.parentA());
+        builder.addInputSlot(24, 10).addItemStack(entry.parentB());
+        builder.addInputSlot(46, 10).addItemStack(entry.food());
+        builder.addOutputSlot(160, 10).addItemStack(entry.offspring());
+    }
+
+    private static void drawMating(RecipeSpectrum.MatingEntry entry, IRecipeSlotsView slots,
+            GuiGraphics graphics, double mouseX, double mouseY) {
+        drawText(graphics, Component.literal("→"), 76, 12);
+        drawText(graphics, Component.translatable("gui.genecore.jei.mating.rule"), 4, 36);
+        Component species = GeneCoreStacks.speciesName(entry.species());
+        drawText(graphics, Component.translatable("gui.genecore.jei.input",
+                Component.translatable("tooltip.genecore.bio_container.species", species)), 4, 50);
+        drawText(graphics, Component.translatable("gui.genecore.jei.input", entry.food().getHoverName()), 4, 62);
+        drawText(graphics, productLabel(entry.offspring()), 4, 76);
+    }
+
     private static String formatNumber(int value) {
         return String.format(Locale.ROOT, "%,d", value);
     }
@@ -462,6 +505,8 @@ public class GeneCoreJeiPlugin implements IModPlugin {
         registration.addRecipes(DNA_TRANSCRIPTION, RecipeSpectrum.transcriptions());
         registration.addRecipes(PROTEIN_SYNTHESIS, RecipeSpectrum.proteins());
         registration.addRecipes(BIO_GENERATOR, BioFuel.displayFuels());
+        registration.addRecipes(BIO_PRODUCTION, RecipeSpectrum.bioProduction());
+        registration.addRecipes(MATING_CHAMBER, RecipeSpectrum.mating());
 
         List<UnifiedCraftingRecipe> unifiedCrafting = new ArrayList<>();
         for (RecipeHolder<?> holder : manager.getRecipes()) {
@@ -492,6 +537,8 @@ public class GeneCoreJeiPlugin implements IModPlugin {
         registration.addRecipeCatalyst(new ItemStack(ModBlocks.DNA_TRANSCRIBER.get()), DNA_TRANSCRIPTION);
         registration.addRecipeCatalyst(new ItemStack(ModBlocks.PROTEIN_SYNTHESIZER.get()), PROTEIN_SYNTHESIS);
         registration.addRecipeCatalyst(new ItemStack(ModBlocks.BIO_GENERATOR.get()), BIO_GENERATOR);
+        registration.addRecipeCatalyst(new ItemStack(ModBlocks.BIO_PRODUCTION_CHAMBER.get()), BIO_PRODUCTION);
+        registration.addRecipeCatalyst(new ItemStack(ModBlocks.MATING_CHAMBER.get()), MATING_CHAMBER);
         registration.addRecipeCatalyst(new ItemStack(Items.CRAFTING_TABLE), UNIFIED_CRAFTING);
     }
 

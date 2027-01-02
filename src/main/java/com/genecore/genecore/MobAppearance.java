@@ -2,25 +2,16 @@ package com.genecore.genecore;
 
 import javax.annotation.Nullable;
 
+import com.genecore.foundation.phenotype.ResolvedAppearance;
+import com.genecore.foundation.phenotype.ResolvedPhenotype;
 import com.genecore.registry.ModAttachments;
 
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.animal.Cow;
-import net.minecraft.world.entity.animal.Sheep;
 
 /**
- * Unified, client-safe appearance projection derived from the synced {@link GeneticProfile}.
- *
- * <p>The appearance itself is intentionally not stored separately: the genetic profile is persisted
- * to entity NBT and synchronised to tracking clients by NeoForge's attachment system, so deriving
- * the visual traits deterministically on both sides avoids stale or duplicated state. Entity state
- * (baby, sheep sheared) is applied by the renderer/model on top of this projection.</p>
- *
- * <p>Every gene whose metadata carries an appearance trait is projected here. The renderer layers
- * and models consume these flags so no appearance-changing gene remains purely cosmetic data:
- * crystal, armor, hide, horn, spikes/toxic spines, glow, bioluminescence, luminous patches,
- * feathers, giant/miniature/slender body proportions, thorn armor, frost armor, claws, fins,
- * translucent skin, silk spinneret, armored tail and venom fangs.</p>
+ * Legacy read-only projection of {@link ResolvedAppearance} for models/renderers that still query
+ * individual visual flags. It performs no gene-id checks: every field is copied from the resolved
+ * appearance result (trait definitions + species adapter produced it).
  */
 public record MobAppearance(
         boolean crystal,
@@ -71,78 +62,21 @@ public record MobAppearance(
         if (entity == null || profile == null || profile.isEmpty()) {
             return NONE;
         }
-        // Every appearance-changing gene in GeneCatalog is projected here; function-only genes
-        // never alter the embryo preview or a living model because only isAppearanceActive is used.
-        boolean crystal = profile.isAppearanceActive(GeneCatalog.CRYSTAL);
-        boolean armor = profile.isAppearanceActive(GeneCatalog.ARMOR);
-        boolean hide = profile.isAppearanceActive(GeneCatalog.COW_HIDE);
-        boolean giant = profile.isAppearanceActive(GeneCatalog.GIANT);
-        boolean heavyArmor = armor && giant;
-        boolean isCow = entity instanceof Cow;
-        boolean isSheep = entity instanceof Sheep;
-        boolean horn = isCow && armor;
-        boolean spike = profile.isAppearanceActive(GeneCatalog.SPIKE)
-                || profile.isAppearanceActive(GeneCatalog.TOXIC_SPINES);
-        boolean toxicSpines = profile.isAppearanceActive(GeneCatalog.TOXIC_SPINES);
-        boolean glow = profile.isAppearanceActive(GeneCatalog.GLOW)
-                || profile.isAppearanceActive(GeneCatalog.BIOLUMINESCENCE);
-        boolean bioluminescence = profile.isAppearanceActive(GeneCatalog.BIOLUMINESCENCE);
-        boolean luminous = profile.isAppearanceActive(GeneCatalog.LUMINOUS);
-        boolean feather = profile.isAppearanceActive(GeneCatalog.CHICKEN_FEATHER);
-        boolean thorn = profile.isAppearanceActive(GeneCatalog.THORN_ARMOR);
-        boolean frost = profile.isAppearanceActive(GeneCatalog.FROST_ADAPTATION);
-        boolean miniature = profile.isAppearanceActive(GeneCatalog.MINIATURE);
-        boolean slender = profile.isAppearanceActive(GeneCatalog.HOLLOW_BONES);
-        boolean claws = profile.isAppearanceActive(GeneCatalog.CLIMBING_CLAWS);
-        boolean fins = profile.isAppearanceActive(GeneCatalog.AQUATIC_ADAPTATION);
-        boolean translucent = profile.isAppearanceActive(GeneCatalog.TRANSLUCENT_SKIN);
-        boolean silk = profile.isAppearanceActive(GeneCatalog.SILK_SPINNERET);
-        boolean tailClub = profile.isAppearanceActive(GeneCatalog.TAIL_CLUB);
-        boolean venomFangs = profile.isAppearanceActive(GeneCatalog.VENOM_FANG);
-
-        // Primary / accent crystal colours by species; mutation genes shift the palette so crystal
-        // colour is also gene-controlled. Values are ARGB with opaque alpha for vertex tinting.
-        int primary;
-        int accent;
-        if (isSheep) {
-            primary = 0xFFC084FC; // amethyst
-            accent = 0xFF67E8F9;  // cyan
-        } else if (isCow) {
-            primary = 0xFF22D3EE; // energy cyan
-            accent = 0xFFA5F3FC;  // ice cyan
-        } else {
-            primary = 0xFF7DE3FF; // ice blue
-            accent = 0xFF38BDF8;  // deep sky
-        }
-        int glowColor = isSheep ? 0xFFE9D5FF : 0xFFB8F5FF;
-        if (toxicSpines) {
-            primary = 0xFF86EFAC; // toxic green
-            accent = 0xFFA78BFA;  // violet
-            glowColor = 0xFFB5FFD1;
-        }
-        if (bioluminescence) {
-            primary = 0xFF4FE3C1;
-            accent = 0xFF99F6E4;
-            glowColor = 0xFF5EEAD4;
-        }
-        if (luminous) {
-            glowColor = 0xFF9DFF57;
-        }
-        if (frost) {
-            primary = 0xFFBAE6FD;
-            accent = 0xFFFFFFFF;
+        ResolvedPhenotype phenotype = PhenotypeRuntime.of(entity, profile);
+        ResolvedAppearance a = phenotype.appearance();
+        if (a.isEmpty() && !a.hasFlag("horn") && !a.hasFlag("heavyArmor")) {
+            return NONE;
         }
         GrowthStage stage = GrowthSystem.stageOrAdult(entity);
-        float giantAdultScale = heavyArmor ? 1.40F : 1.30F;
-        float scale = giant ? Math.max(1.0F,
-                Math.min(MAX_BODY_SCALE, 1.0F + (giantAdultScale - 1.0F) * stage.expressionFactor())) : 1.0F;
-        if (miniature && !giant) {
-            scale = Math.max(MINIATURE_MIN_SCALE, 1.0F - 0.45F * stage.expressionFactor());
-        }
-        return new MobAppearance(crystal, armor, heavyArmor, horn, spike, glow, feather, giant,
-                hide, luminous, thorn, frost, bioluminescence, toxicSpines,
-                miniature, slender, claws, fins, translucent, silk, tailClub, venomFangs,
-                primary, accent, glowColor, scale, stage);
+        boolean slender = a.hasFlag("slender") && a.hasCapability("body_proportion");
+        return new MobAppearance(
+                a.hasFlag("crystal"), a.hasFlag("armor"), a.hasFlag("heavyArmor"), a.hasFlag("horn"),
+                a.hasFlag("spike"), a.hasFlag("glow"), a.hasFlag("feather"), a.hasFlag("giant"),
+                a.hasFlag("hide"), a.hasFlag("luminous"), a.hasFlag("thorn"), a.hasFlag("frost"),
+                a.hasFlag("bioluminescence"), a.hasFlag("toxicSpines"), a.hasFlag("miniature"), slender,
+                a.hasFlag("claws"), a.hasFlag("fins"), a.hasFlag("translucent"), a.hasFlag("silk"),
+                a.hasFlag("tailClub"), a.hasFlag("venomFangs"), a.primaryColor(), a.accentColor(),
+                a.glowColor(), a.bodyScale(), stage);
     }
 
     /** Non-uniform horizontal body scale: hollow bones make the frame narrower. */

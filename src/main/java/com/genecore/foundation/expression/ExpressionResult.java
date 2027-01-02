@@ -54,6 +54,12 @@ public record ExpressionResult(
         return geneId != null && this.activeGenes.contains(geneId);
     }
 
+    /** Empty expression result used as a safe null fallback by downstream resolvers. */
+    public static ExpressionResult empty() {
+        return new ExpressionResult(FoundationVersion.EXPRESSION_SCHEMA, 0L, 0, "", Set.of(), List.of(),
+                AppearanceProfile.EMPTY, List.of(), List.of(), MetabolismProfile.BASE, List.of(), List.of());
+    }
+
     public boolean hasAbility(String abilityId) {
         return abilityId != null && this.abilities.contains(abilityId);
     }

@@ -40,19 +40,25 @@ public class BioContainerItem extends Item {
 
     @Override
     public InteractionResult interactLivingEntity(ItemStack stack, Player player, LivingEntity target, InteractionHand hand) {
+        if (target instanceof Player) {
+            return InteractionResult.PASS;
+        }
         if (player.level().isClientSide) {
             return InteractionResult.SUCCESS;
         }
         if (Stage20Stacks.animalOf(stack) != null) {
             return InteractionResult.PASS;
         }
-        GeneticProfile profile = target.getData(ModAttachments.GENETIC_PROFILE);
-        if (profile == null || profile.isEmpty()) {
-            player.displayClientMessage(Component.translatable("message.genecore.bio_container.not_genetic")
-                    .withStyle(ChatFormatting.RED), true);
-            return InteractionResult.FAIL;
-        }
-        if (player.level() instanceof ServerLevel) {
+        if (player.level() instanceof ServerLevel server) {
+            // Every living creature can be captured, including wild animals without a genetic
+            // profile. Non-genetic creatures receive a stable individual record with an empty
+            // genome; their vanilla age-derived growth stage is preserved on release.
+            GeneticProfile profile = target.hasData(ModAttachments.GENETIC_PROFILE.get())
+                    ? target.getData(ModAttachments.GENETIC_PROFILE.get()) : new GeneticProfile();
+            if (profile == null) {
+                profile = new GeneticProfile();
+            }
+            AnimalDataService.ensureIdentity(target, profile);
             AnimalData data = AnimalDataService.toAnimalData(target, profile);
             if (!data.hasIndividualId()) {
                 player.displayClientMessage(Component.translatable("message.genecore.bio_container.failed")
@@ -141,8 +147,8 @@ public class BioContainerItem extends Item {
         }
         tooltip.add(Component.translatable("tooltip.genecore.bio_container.species",
                 Stage20Stacks.itemName(data.speciesId())).withStyle(ChatFormatting.AQUA));
-        tooltip.add(Component.translatable("tooltip.genecore.bio_container.genes", data.genome().size())
-                .withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.translatable("growth.genecore.stage." + data.growthStage().toLowerCase(Locale.ROOT))
+                .withStyle(ChatFormatting.GREEN));
         tooltip.add(Component.translatable("tooltip.genecore.bio_container.personality",
                 Component.translatable("personality.genecore." + data.personality().name().toLowerCase(Locale.ROOT)))
                 .withStyle(ChatFormatting.GRAY));

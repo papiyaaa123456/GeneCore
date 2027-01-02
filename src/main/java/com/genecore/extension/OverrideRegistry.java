@@ -28,9 +28,17 @@ public final class OverrideRegistry {
     private static final Map<TextureTarget, Map<String, TextureEntry>> TEXTURES = new EnumMap<>(TextureTarget.class);
     private static final Map<String, DescriptionEntry> DESCRIPTIONS = new HashMap<>();
     private static final Map<MechanicPoint, List<MechanicEntry>> MECHANICS = new EnumMap<>(MechanicPoint.class);
+    private static final java.util.ArrayDeque<MechanicTrace> TRACE = new java.util.ArrayDeque<>();
+    private static final int TRACE_LIMIT = 128;
     private static int hookErrors;
+    private static long mechanicVersion = 1L;
 
     private OverrideRegistry() {
+    }
+
+    /** Diagnostic record of one hook invocation (bounded ring buffer). */
+    public record MechanicTrace(MechanicPoint point, String targetId, String owner, String hookId,
+            String decision, String note) {
     }
 
     public record TextureEntry(String owner, int order, long sequence, int priority, String replacement) {
@@ -99,14 +107,97 @@ public final class OverrideRegistry {
         List<MechanicEntry> list = MECHANICS.computeIfAbsent(point, ignored -> new ArrayList<>());
         list.add(entry);
         list.sort(MECHANIC_COMPARATOR);
+        mechanicVersion++;
     }
 
     public static synchronized void clear() {
         TEXTURES.clear();
         DESCRIPTIONS.clear();
         MECHANICS.clear();
+        TRACE.clear();
         SEQUENCE.set(0L);
         hookErrors = 0;
+        mechanicVersion++;
+    }
+
+    /** Immutable copy of override tables and counters used by atomic commit rollback. */
+    static final class Snapshot {
+        private final Map<TextureTarget, Map<String, TextureEntry>> textures;
+        private final Map<String, DescriptionEntry> descriptions;
+        private final Map<MechanicPoint, List<MechanicEntry>> mechanics;
+        private final List<MechanicTrace> trace;
+        private final int hookErrors;
+        private final long mechanicVersion;
+        private final long sequence;
+        private final long externalOrderSequence;
+
+        private Snapshot(Map<TextureTarget, Map<String, TextureEntry>> textures,
+                Map<String, DescriptionEntry> descriptions, Map<MechanicPoint, List<MechanicEntry>> mechanics,
+                List<MechanicTrace> trace, int hookErrors, long mechanicVersion, long sequence,
+                long externalOrderSequence) {
+            this.textures = new EnumMap<>(TextureTarget.class);
+            for (Map.Entry<TextureTarget, Map<String, TextureEntry>> entry : textures.entrySet()) {
+                this.textures.put(entry.getKey(), new HashMap<>(entry.getValue()));
+            }
+            this.descriptions = new HashMap<>(descriptions);
+            this.mechanics = new EnumMap<>(MechanicPoint.class);
+            for (Map.Entry<MechanicPoint, List<MechanicEntry>> entry : mechanics.entrySet()) {
+                this.mechanics.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+            }
+            this.trace = new ArrayList<>(trace);
+            this.hookErrors = hookErrors;
+            this.mechanicVersion = mechanicVersion;
+            this.sequence = sequence;
+            this.externalOrderSequence = externalOrderSequence;
+        }
+    }
+
+    static synchronized Snapshot snapshotState() {
+        return new Snapshot(TEXTURES, DESCRIPTIONS, MECHANICS, List.copyOf(TRACE), hookErrors,
+                mechanicVersion, SEQUENCE.get(), EXTERNAL_ORDER_SEQUENCE.get());
+    }
+
+    static synchronized void restoreState(Snapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        TEXTURES.clear();
+        for (Map.Entry<TextureTarget, Map<String, TextureEntry>> entry : snapshot.textures.entrySet()) {
+            TEXTURES.put(entry.getKey(), new HashMap<>(entry.getValue()));
+        }
+        DESCRIPTIONS.clear();
+        DESCRIPTIONS.putAll(snapshot.descriptions);
+        MECHANICS.clear();
+        for (Map.Entry<MechanicPoint, List<MechanicEntry>> entry : snapshot.mechanics.entrySet()) {
+            MECHANICS.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+        }
+        TRACE.clear();
+        TRACE.addAll(snapshot.trace);
+        hookErrors = snapshot.hookErrors;
+        mechanicVersion = snapshot.mechanicVersion;
+        SEQUENCE.set(snapshot.sequence);
+        EXTERNAL_ORDER_SEQUENCE.set(snapshot.externalOrderSequence);
+    }
+
+    /** Monotonic version incremented whenever a mechanic hook is registered or cleared. */
+    public static synchronized long mechanicVersion() {
+        return mechanicVersion;
+    }
+
+    /** Recent hook decisions for diagnostics (oldest first, bounded). */
+    public static synchronized List<MechanicTrace> trace() {
+        return List.copyOf(TRACE);
+    }
+
+    private static void trace(MechanicEntry entry, MechanicPoint point, String targetId, String decision,
+            String note) {
+        synchronized (OverrideRegistry.class) {
+            TRACE.addLast(new MechanicTrace(point, targetId == null ? "" : targetId, entry.owner(),
+                    entry.hookId(), decision, note == null ? "" : note));
+            while (TRACE.size() > TRACE_LIMIT) {
+                TRACE.removeFirst();
+            }
+        }
     }
 
     // ------------------------------------------------------------------ resolution
@@ -147,6 +238,8 @@ public final class OverrideRegistry {
                 synchronized (OverrideRegistry.class) {
                     hookErrors++;
                 }
+                // Failed replacement falls through to lower-priority hooks and finally the core default.
+                trace(entry, point, targetId, "ERROR", ex.getClass().getSimpleName() + ": " + ex.getMessage());
                 continue;
             }
             if (result == null) {
@@ -155,14 +248,18 @@ public final class OverrideRegistry {
             MechanicDecision decision = result.decision();
             if (decision == MechanicDecision.REPLACE) {
                 Object value = result.value() != null ? result.value() : context.value();
+                trace(entry, point, targetId, "REPLACE", "");
                 return new MechanicOutcome(MechanicDecision.REPLACE, value);
             }
             if (decision == MechanicDecision.CANCEL) {
+                trace(entry, point, targetId, "CANCEL", "");
                 return new MechanicOutcome(MechanicDecision.CANCEL, null);
             }
             if (entry.replacesDefault()) {
+                trace(entry, point, targetId, "REPLACE_DEFAULT_PASS", "");
                 return new MechanicOutcome(MechanicDecision.REPLACE, context.value());
             }
+            trace(entry, point, targetId, "PASS", "");
         }
         return new MechanicOutcome(MechanicDecision.PASS, context.value());
     }
@@ -221,3 +318,4 @@ public final class OverrideRegistry {
         }
     }
 }
+

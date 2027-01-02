@@ -12,33 +12,28 @@ import java.util.Set;
 import com.genecore.api.MechanicOutcome;
 import com.genecore.api.MechanicPoint;
 import com.genecore.extension.ExtensionHooks;
+import com.genecore.foundation.gene.GeneDefinition;
+import com.genecore.foundation.gene.GeneRegistry;
 import com.genecore.genecore.Gene;
 import com.genecore.genecore.GeneCatalog;
 
 /**
  * Stage 12 single source of truth for gene-pair compatibility.
  *
- * <p>Conflict pairs are derived once from the gene definitions' conflict sets so older data and
- * any future gene registered with a conflict declaration stay authoritative. Curated positive
- * synergy and explicit neutral examples live only in this registry; no machine or inheritance
- * class hard-codes pair names. Pairs not listed here are {@link GeneCompatibility#NEUTRAL}.</p>
+ * <p>The authoritative conflict declarations are read dynamically from the unified
+ * {@link GeneRegistry} on every lookup. Addon genes may be registered after {@code GeneCatalog}
+ * (and this class) has been initialized, so conflicts are never frozen into a static table: either
+ * side of a pair may declare the conflict and both directions are recognised by editing, preview
+ * and expression. Curated positive synergy and explicit neutral examples live only in this
+ * registry; pairs without an explicit rule fall back to {@link GeneCompatibility#NEUTRAL} unless a
+ * {@link MechanicPoint#GENE_CONFLICT} hook replaces or cancels the relation.</p>
  */
 public final class GeneCompatibilityRules {
-    private static final Map<String, CompatibilityRule> RULES = new LinkedHashMap<>();
+    /** Curated positive/neutral rules only; conflicts always come live from {@link GeneRegistry}. */
+    private static final Map<String, CompatibilityRule> CURATED_RULES = new LinkedHashMap<>();
 
     static {
-        // 1. Every conflict declared by a Gene definition becomes a central CONFLICT rule.
-        for (Gene gene : GeneCatalog.all()) {
-            for (String conflicted : gene.conflicts()) {
-                Gene other = GeneCatalog.get(conflicted);
-                if (other == null || other.id().equals(gene.id())) {
-                    continue;
-                }
-                putIfAbsent(new CompatibilityRule(gene.id(), other.id(), GeneCompatibility.CONFLICT));
-            }
-        }
-
-        // 2. Curated positive synergy pairs (Stage 12 core pairs plus Stage 13 variant-gene pairs).
+        // Curated positive synergy pairs (Stage 12 core pairs plus Stage 13 variant-gene pairs).
         registerSynergy(GeneCatalog.CRYSTAL, GeneCatalog.GLOW);
         registerSynergy(GeneCatalog.ARMOR, GeneCatalog.SPIKE);
         registerSynergy(GeneCatalog.GIANT, GeneCatalog.SWIFT);
@@ -54,7 +49,7 @@ public final class GeneCompatibilityRules {
         registerSynergy(GeneCatalog.FROST_ADAPTATION, GeneCatalog.CRYSTAL);
         registerSynergy(GeneCatalog.FROST_ADAPTATION, GeneCatalog.GLOW);
 
-        // 3. A few explicit NEUTRAL examples prove the neutral relation is data-backed too.
+        // A few explicit NEUTRAL examples prove the neutral relation is data-backed too.
         registerNeutral(GeneCatalog.CRYSTAL, GeneCatalog.ARMOR);
         registerNeutral(GeneCatalog.GLOW, GeneCatalog.SPIKE);
         registerNeutral(GeneCatalog.COW_MILK, GeneCatalog.CHICKEN_LAY_EGG);
@@ -71,39 +66,79 @@ public final class GeneCompatibilityRules {
     }
 
     private static void putIfAbsent(CompatibilityRule rule) {
-        RULES.putIfAbsent(key(rule.geneA(), rule.geneB()), rule);
+        CURATED_RULES.putIfAbsent(key(rule.geneA(), rule.geneB()), rule);
     }
 
     private static void registerSynergy(String a, String b) {
-        if (!GeneCatalog.exists(a) || !GeneCatalog.exists(b) || a.equals(b)) {
+        String normalizedA = normalize(a);
+        String normalizedB = normalize(b);
+        if (normalizedA == null || normalizedB == null || normalizedA.equals(normalizedB)) {
             throw new IllegalStateException("invalid compatibility synergy pair " + a + " + " + b);
         }
-        String ruleKey = key(GeneCatalog.normalize(a), GeneCatalog.normalize(b));
-        CompatibilityRule existing = RULES.get(ruleKey);
+        String ruleKey = key(normalizedA, normalizedB);
+        CompatibilityRule existing = CURATED_RULES.get(ruleKey);
         if (existing != null) {
             throw new IllegalStateException("synergy pair conflicts with existing rule: " + existing.id());
         }
-        RULES.put(ruleKey, new CompatibilityRule(GeneCatalog.normalize(a), GeneCatalog.normalize(b),
+        CURATED_RULES.put(ruleKey, new CompatibilityRule(normalizedA, normalizedB,
                 GeneCompatibility.COMPATIBLE));
     }
 
     private static void registerNeutral(String a, String b) {
-        if (!GeneCatalog.exists(a) || !GeneCatalog.exists(b) || a.equals(b)) {
+        String normalizedA = normalize(a);
+        String normalizedB = normalize(b);
+        if (normalizedA == null || normalizedB == null || normalizedA.equals(normalizedB)) {
             return;
         }
-        String ruleKey = key(GeneCatalog.normalize(a), GeneCatalog.normalize(b));
-        RULES.putIfAbsent(ruleKey, new CompatibilityRule(GeneCatalog.normalize(a), GeneCatalog.normalize(b),
-                GeneCompatibility.NEUTRAL));
+        CURATED_RULES.putIfAbsent(key(normalizedA, normalizedB),
+                new CompatibilityRule(normalizedA, normalizedB, GeneCompatibility.NEUTRAL));
     }
 
     private static String normalize(String geneId) {
-        Gene gene = GeneCatalog.get(geneId);
-        return gene == null ? null : gene.id();
+        GeneDefinition definition = GeneRegistry.get(geneId);
+        return definition == null ? null : definition.id();
     }
 
-    /** Unmodifiable view of every registered rule in deterministic registration order. */
+    /**
+     * Live conflict lookup against the authoritative {@link GeneRegistry}. Both directions are
+     * checked: either definition may declare the conflict pair. Addon genes and runtime registry
+     * resets are therefore visible immediately without rebuilding any static conflict table.
+     */
+    private static CompatibilityRule declaredConflict(String normalizedA, String normalizedB) {
+        if (normalizedA == null || normalizedB == null || normalizedA.equals(normalizedB)) {
+            return null;
+        }
+        GeneDefinition a = GeneRegistry.get(normalizedA);
+        GeneDefinition b = GeneRegistry.get(normalizedB);
+        if (a == null || b == null) {
+            return null;
+        }
+        if (a.conflictsWith(normalizedB) || b.conflictsWith(normalizedA)) {
+            return new CompatibilityRule(normalizedA, normalizedB, GeneCompatibility.CONFLICT);
+        }
+        return null;
+    }
+
+    /** Unmodifiable view of every registered rule in deterministic order, including live addon conflicts. */
     public static List<CompatibilityRule> allRules() {
-        return List.copyOf(RULES.values());
+        LinkedHashMap<String, CompatibilityRule> merged = new LinkedHashMap<>();
+        // Declared conflicts are authoritative over curated hints, matching relation() precedence.
+        for (GeneDefinition definition : GeneRegistry.all()) {
+            for (String conflicted : definition.conflicts()) {
+                GeneDefinition other = GeneRegistry.get(conflicted);
+                if (other == null || other.id().equals(definition.id())) {
+                    continue;
+                }
+                String a = definition.id().compareTo(other.id()) <= 0 ? definition.id() : other.id();
+                String b = definition.id().compareTo(other.id()) <= 0 ? other.id() : definition.id();
+                CompatibilityRule conflict = new CompatibilityRule(a, b, GeneCompatibility.CONFLICT);
+                merged.put(key(a, b), conflict);
+            }
+        }
+        for (Map.Entry<String, CompatibilityRule> entry : CURATED_RULES.entrySet()) {
+            merged.putIfAbsent(entry.getKey(), entry.getValue());
+        }
+        return List.copyOf(merged.values());
     }
 
     /** Rule for an unordered pair, or null when the pair falls back to default NEUTRAL. */
@@ -113,7 +148,11 @@ public final class GeneCompatibilityRules {
         if (a == null || b == null || a.equals(b)) {
             return null;
         }
-        return RULES.get(key(a, b));
+        CompatibilityRule declared = declaredConflict(a, b);
+        if (declared != null) {
+            return declared;
+        }
+        return CURATED_RULES.get(key(a, b));
     }
 
     /** Relation for two gene ids. Unknown genes and identical genes are NEUTRAL. */
@@ -123,8 +162,10 @@ public final class GeneCompatibilityRules {
         if (a == null || b == null || a.equals(b)) {
             return GeneCompatibility.NEUTRAL;
         }
-        CompatibilityRule rule = RULES.get(key(a, b));
-        GeneCompatibility base = rule == null ? GeneCompatibility.NEUTRAL : rule.relation();
+        CompatibilityRule declared = declaredConflict(a, b);
+        CompatibilityRule rule = CURATED_RULES.get(key(a, b));
+        GeneCompatibility base = declared != null ? GeneCompatibility.CONFLICT
+                : (rule == null ? GeneCompatibility.NEUTRAL : rule.relation());
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("geneA", a);
         data.put("geneB", b);
@@ -147,16 +188,16 @@ public final class GeneCompatibilityRules {
         return relation(geneA, geneB) == GeneCompatibility.NEUTRAL;
     }
 
-    /** Distinct valid gene ids in a deterministic order. */
+    /** Distinct valid gene ids in a deterministic order, resolved through the unified registry. */
     public static List<String> normalizeGenes(Collection<String> geneIds) {
         if (geneIds == null || geneIds.isEmpty()) {
             return List.of();
         }
         Set<String> out = new LinkedHashSet<>();
         for (String raw : geneIds) {
-            Gene gene = GeneCatalog.get(raw);
-            if (gene != null) {
-                out.add(gene.id());
+            GeneDefinition definition = GeneRegistry.get(raw);
+            if (definition != null) {
+                out.add(definition.id());
             }
         }
         return List.copyOf(out);

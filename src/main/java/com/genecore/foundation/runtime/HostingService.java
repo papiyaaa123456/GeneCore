@@ -6,7 +6,10 @@ import java.util.UUID;
 import com.genecore.foundation.animal.AnimalData;
 import com.genecore.foundation.animal.GrowthStageId;
 import com.genecore.foundation.core.ProductionState;
+import com.genecore.foundation.expression.ExpressionInput;
 import com.genecore.foundation.expression.ExpressionResult;
+import com.genecore.foundation.phenotype.PhenotypeResolver;
+import com.genecore.foundation.phenotype.ResolvedPhenotype;
 import com.genecore.foundation.production.ChamberLocation;
 import com.genecore.foundation.production.HostedAnimalData;
 import com.genecore.foundation.production.HostingRegistry;
@@ -355,9 +358,18 @@ public final class HostingService {
     /** Rebuilds the vanilla age field from the stored growth stage (same stage boundaries). */
     private static void applyGrowthStage(AgeableMob ageable, String stage) {
         switch (GrowthStageId.normalize(stage)) {
-            case GrowthStageId.JUVENILE -> ageable.setAge(GrowthStage.BABY_START_AGE + 4000);
-            case GrowthStageId.ADOLESCENT -> ageable.setAge(GrowthStage.ADOLESCENT_START_AGE + 2000);
-            default -> ageable.setAge(0);
+            case GrowthStageId.JUVENILE -> {
+                ageable.setBaby(true);
+                ageable.setAge(GrowthStage.BABY_START_AGE + 4000);
+            }
+            case GrowthStageId.ADOLESCENT -> {
+                ageable.setBaby(true);
+                ageable.setAge(GrowthStage.ADOLESCENT_START_AGE + 2000);
+            }
+            default -> {
+                ageable.setBaby(false);
+                ageable.setAge(0);
+            }
         }
     }
 
@@ -399,9 +411,12 @@ public final class HostingService {
     public static ProductionSettlement.Result settleRecord(HostedAnimalStore store, HostedAnimalData record,
             ProductionEnvironment environment, long nowGameTime) {
         AnimalData animal = record.animal();
+        ExpressionInput input = new ExpressionInput(animal.speciesId(), animal.genome(), animal.growthStage(),
+                animal.growthFactor(), animal.combinationId(), animal.expressionVersion());
         ExpressionResult expression = AnimalData.deriveExpression(animal.speciesId(), animal.genome(),
                 animal.growthStage(), animal.growthFactor(), animal.combinationId(), animal.expressionVersion());
-        ProductionSettlement.Result result = ProductionSettlement.settle(animal, expression, environment,
+        ResolvedPhenotype phenotype = PhenotypeResolver.resolve(input, expression);
+        ProductionSettlement.Result result = ProductionSettlement.settle(animal, expression, phenotype, environment,
                 nowGameTime);
         ProductionState before = animal.productionState();
         ProductionState after = result.newState();

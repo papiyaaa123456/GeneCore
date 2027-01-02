@@ -14,14 +14,18 @@ import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
 import net.neoforged.neoforge.items.SlotItemHandler;
 
-/** Stage 20 Mutagen Chamber menu: target slot, mutagen slot, action buttons and extended data. */
+/** Stage 20 Mutagen Chamber menu: target, mutagen, individual input/output slots and data. */
 public class MutagenChamberMenu extends AbstractContainerMenu {
     public static final int TEXTURE_WIDTH = 176;
     public static final int TEXTURE_HEIGHT = 166;
-    public static final int TARGET_X = 44;
-    public static final int TARGET_Y = 30;
-    public static final int MUTAGEN_X = 70;
-    public static final int MUTAGEN_Y = 30;
+    public static final int TARGET_X = 8;
+    public static final int TARGET_Y = 28;
+    public static final int MUTAGEN_X = 32;
+    public static final int MUTAGEN_Y = 28;
+    public static final int ANIMAL_INPUT_X = 56;
+    public static final int ANIMAL_INPUT_Y = 28;
+    public static final int ANIMAL_OUTPUT_X = 80;
+    public static final int ANIMAL_OUTPUT_Y = 28;
     public static final int PLAYER_INV_Y = 84;
     public static final int HOTBAR_Y = 142;
 
@@ -44,6 +48,8 @@ public class MutagenChamberMenu extends AbstractContainerMenu {
         this.data = containerData;
         this.addSlot(new SlotItemHandler(handler, MutagenChamberBlockEntity.SLOT_TARGET, TARGET_X, TARGET_Y));
         this.addSlot(new SlotItemHandler(handler, MutagenChamberBlockEntity.SLOT_MUTAGEN, MUTAGEN_X, MUTAGEN_Y));
+        this.addSlot(new SlotItemHandler(handler, MutagenChamberBlockEntity.SLOT_ANIMAL_INPUT, ANIMAL_INPUT_X, ANIMAL_INPUT_Y));
+        this.addSlot(new SlotItemHandler(handler, MutagenChamberBlockEntity.SLOT_ANIMAL_OUTPUT, ANIMAL_OUTPUT_X, ANIMAL_OUTPUT_Y));
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 9; col++) {
                 this.addSlot(new Slot(playerInventory, col + row * 9 + 9, 8 + col * 18, PLAYER_INV_Y + row * 18));
@@ -77,6 +83,10 @@ public class MutagenChamberMenu extends AbstractContainerMenu {
     public int getHistoryCount() { return this.data(MutagenChamberBlockEntity.DATA_HISTORY); }
     public boolean hasLiveTarget() { return this.data(MutagenChamberBlockEntity.DATA_HAS_LIVE) > 0; }
     public boolean lastMutated() { return this.data(MutagenChamberBlockEntity.DATA_LAST_MUTATED) > 0; }
+    public int getLiveType() { return this.data(MutagenChamberBlockEntity.DATA_LIVE_TYPE); }
+    public int getLiveStage() { return this.data(MutagenChamberBlockEntity.DATA_LIVE_STAGE); }
+    public int getLiveGenes() { return this.data(MutagenChamberBlockEntity.DATA_LIVE_GENES); }
+    public int getLiveMutations() { return this.data(MutagenChamberBlockEntity.DATA_LIVE_MUTATIONS); }
 
     @Override
     public ItemStack quickMoveStack(Player player, int index) {

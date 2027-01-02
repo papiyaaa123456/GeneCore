@@ -52,6 +52,8 @@ public final class ModItems {
     public static final DeferredItem<Item> BUFFER = ITEMS.registerSimpleItem("buffer");
     public static final DeferredItem<Item> REVERSE_TRANSCRIPTASE = ITEMS.registerSimpleItem("reverse_transcriptase");
     public static final DeferredItem<Item> DNA_LIGASE = ITEMS.registerSimpleItem("dna_ligase");
+    /** Universal animal feed accepted by all animal-hosting machines. */
+    public static final DeferredItem<Item> GENERAL_FEED = ITEMS.registerSimpleItem("general_feed");
     public static final DeferredItem<Item> CULTURE_MEDIUM = ITEMS.registerSimpleItem("culture_medium");
     // v1.0 data-foundation bio-industry resources (textures: item/bio_mass.png, item/bio_fiber.png)
     public static final DeferredItem<Item> BIO_MASS = ITEMS.registerSimpleItem("bio_mass");

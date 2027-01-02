@@ -340,19 +340,20 @@ public final class GeneCoreStage8LogicTest {
     }
 
     private static void bodyScaleAndItemChecks() {
-        check(near(1.15D, MobAppearance.MAX_BODY_SCALE), "MAX_BODY_SCALE cap 1.15");
+        check(near(1.40D, MobAppearance.MAX_BODY_SCALE), "MAX_BODY_SCALE cap 1.40");
+        check(near(0.55D, MobAppearance.MINIATURE_MIN_SCALE), "MINIATURE_MIN_SCALE floor 0.55");
         for (GrowthStage stage : GrowthStage.values()) {
-            float giant = Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.10F * stage.expressionFactor());
-            float heavy = Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.15F * stage.expressionFactor());
+            float giant = Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.30F * stage.expressionFactor());
+            float heavy = Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.40F * stage.expressionFactor());
             check(giant >= 1.0F && giant <= MobAppearance.MAX_BODY_SCALE, "giant scale bounded " + stage);
             check(heavy >= giant && heavy <= MobAppearance.MAX_BODY_SCALE, "heavy armor scale bounded " + stage);
         }
-        check(near(1.0D + 0.10D * 0.30D, Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.10F * GrowthStage.JUVENILE.expressionFactor())),
+        check(near(1.0D + 0.30D * 0.30D, Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.30F * GrowthStage.JUVENILE.expressionFactor())),
                 "juvenile giant body scale +3%");
-        check(near(1.10D, Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.10F * GrowthStage.ADULT.expressionFactor())),
-                "adult giant body scale 1.10");
-        check(near(1.15D, Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.15F * GrowthStage.ADULT.expressionFactor())),
-                "adult heavy armor scale 1.15");
+        check(near(1.30D, Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.30F * GrowthStage.ADULT.expressionFactor())),
+                "adult giant body scale 1.30");
+        check(near(1.40D, Math.min(MobAppearance.MAX_BODY_SCALE, 1.0F + 0.40F * GrowthStage.ADULT.expressionFactor())),
+                "adult heavy armor scale 1.40");
 
         eq(4000, MaturationVialItem.MATURATION_TICKS, "maturation vial accelerates 4000 ticks");
         eq(20, MaturationVialItem.USE_COOLDOWN_TICKS, "maturation vial cooldown");

@@ -60,6 +60,10 @@ public class GeneCoreEmiPlugin implements EmiPlugin {
     public static final EmiRecipeCategory PROTEIN_SYNTHESIS =
             category("protein_synthesis", ModBlocks.PROTEIN_SYNTHESIZER.get());
     public static final EmiRecipeCategory BIO_GENERATOR = category("bio_generator", ModBlocks.BIO_GENERATOR.get());
+    public static final EmiRecipeCategory BIO_PRODUCTION =
+            category("bio_production", ModBlocks.BIO_PRODUCTION_CHAMBER.get());
+    public static final EmiRecipeCategory MATING_CHAMBER =
+            category("mating_chamber", ModBlocks.MATING_CHAMBER.get());
 
     private static EmiRecipeCategory category(String path, net.minecraft.world.level.ItemLike icon) {
         return new EmiRecipeCategory(GeneCore.rl(path), EmiStack.of(new ItemStack(icon.asItem())));
@@ -77,6 +81,8 @@ public class GeneCoreEmiPlugin implements EmiPlugin {
         registry.addCategory(DNA_TRANSCRIPTION);
         registry.addCategory(PROTEIN_SYNTHESIS);
         registry.addCategory(BIO_GENERATOR);
+        registry.addCategory(BIO_PRODUCTION);
+        registry.addCategory(MATING_CHAMBER);
 
         registry.addWorkstation(GENE_EXTRACTION, EmiStack.of(ModBlocks.GENE_EXTRACTOR.get()));
         registry.addWorkstation(PCR, EmiStack.of(ModBlocks.PCR_CYCLER.get()));
@@ -88,6 +94,8 @@ public class GeneCoreEmiPlugin implements EmiPlugin {
         registry.addWorkstation(DNA_TRANSCRIPTION, EmiStack.of(ModBlocks.DNA_TRANSCRIBER.get()));
         registry.addWorkstation(PROTEIN_SYNTHESIS, EmiStack.of(ModBlocks.PROTEIN_SYNTHESIZER.get()));
         registry.addWorkstation(BIO_GENERATOR, EmiStack.of(ModBlocks.BIO_GENERATOR.get()));
+        registry.addWorkstation(BIO_PRODUCTION, EmiStack.of(ModBlocks.BIO_PRODUCTION_CHAMBER.get()));
+        registry.addWorkstation(MATING_CHAMBER, EmiStack.of(ModBlocks.MATING_CHAMBER.get()));
 
         RecipeManager manager = registry.getRecipeManager();
         AtomicInteger ids = new AtomicInteger();
@@ -139,6 +147,12 @@ public class GeneCoreEmiPlugin implements EmiPlugin {
         }
         for (BioFuel.FuelView fuel : BioFuel.displayFuels()) {
             registry.addRecipe(new BioGeneratorEmiRecipe(GeneCore.rl("emi/bio_generator/" + ids.getAndIncrement()), fuel));
+        }
+        for (RecipeSpectrum.BioProductionEntry entry : RecipeSpectrum.bioProduction()) {
+            registry.addRecipe(new BioProductionEmiRecipe(GeneCore.rl("emi/bio_production/" + ids.getAndIncrement()), entry));
+        }
+        for (RecipeSpectrum.MatingEntry entry : RecipeSpectrum.mating()) {
+            registry.addRecipe(new MatingEmiRecipe(GeneCore.rl("emi/mating_chamber/" + ids.getAndIncrement()), entry));
         }
     }
 
@@ -404,6 +418,59 @@ public class GeneCoreEmiPlugin implements EmiPlugin {
             widgets.addText(inputLabel(this.entry.rna()), 4, 44, TEXT, false);
             addEnergy(widgets, this.entry.energy(), this.entry.ticks(), 4, 56);
             widgets.addText(productLabel(this.entry.protein()), 4, 70, TEXT, false);
+        }
+    }
+
+    private static class BioProductionEmiRecipe extends BasicEmiRecipe {
+        private final RecipeSpectrum.BioProductionEntry entry;
+
+        BioProductionEmiRecipe(ResourceLocation id, RecipeSpectrum.BioProductionEntry entry) {
+            super(BIO_PRODUCTION, id, 220, 86);
+            this.entry = entry;
+            this.inputs.add(EmiStack.of(entry.creature()));
+            this.inputs.add(EmiStack.of(entry.water()));
+            this.outputs.add(EmiStack.of(entry.output()));
+        }
+
+        @Override
+        public void addWidgets(WidgetHolder widgets) {
+            widgets.addSlot(EmiStack.of(this.entry.creature()), 2, 10);
+            widgets.addSlot(EmiStack.of(this.entry.water()), 24, 10);
+            widgets.addText(Component.literal("→"), 58, 12, TEXT, false);
+            widgets.addSlot(EmiStack.of(this.entry.output()), 160, 10).recipeContext(this);
+            widgets.addText(Component.literal(this.entry.energyPerCycle() + " FE · "
+                    + String.format(Locale.ROOT, "%.1f", this.entry.cycleTicks() / 20.0D) + "s"), 4, 34, TEXT, false);
+            widgets.addText(Component.translatable("gui.genecore.jei.photosynthesis.rule"), 4, 46, TEXT, false);
+            widgets.addText(productLabel(this.entry.output()), 4, 64, TEXT, false);
+        }
+    }
+
+    private static class MatingEmiRecipe extends BasicEmiRecipe {
+        private final RecipeSpectrum.MatingEntry entry;
+
+        MatingEmiRecipe(ResourceLocation id, RecipeSpectrum.MatingEntry entry) {
+            super(MATING_CHAMBER, id, 220, 94);
+            this.entry = entry;
+            this.inputs.add(EmiStack.of(entry.parentA()));
+            this.inputs.add(EmiStack.of(entry.parentB()));
+            this.inputs.add(EmiStack.of(entry.food()));
+            this.outputs.add(EmiStack.of(entry.offspring()));
+        }
+
+        @Override
+        public void addWidgets(WidgetHolder widgets) {
+            widgets.addSlot(EmiStack.of(this.entry.parentA()), 2, 10);
+            widgets.addSlot(EmiStack.of(this.entry.parentB()), 24, 10);
+            widgets.addSlot(EmiStack.of(this.entry.food()), 46, 10);
+            widgets.addText(Component.literal("→"), 76, 12, TEXT, false);
+            widgets.addSlot(EmiStack.of(this.entry.offspring()), 160, 10).recipeContext(this);
+            widgets.addText(Component.translatable("gui.genecore.jei.mating.rule"), 4, 36, TEXT, false);
+            Component species = GeneCoreStacks.speciesName(this.entry.species());
+            widgets.addText(Component.translatable("gui.genecore.jei.input",
+                    Component.translatable("tooltip.genecore.bio_container.species", species)), 4, 50, TEXT, false);
+            widgets.addText(Component.translatable("gui.genecore.jei.input", this.entry.food().getHoverName()),
+                    4, 62, TEXT, false);
+            widgets.addText(productLabel(this.entry.offspring()), 4, 76, TEXT, false);
         }
     }
 

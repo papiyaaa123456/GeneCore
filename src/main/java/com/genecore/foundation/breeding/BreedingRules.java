@@ -7,8 +7,8 @@ import com.genecore.foundation.animal.GrowthStageId;
 public final class BreedingRules {
     /** Ticks before the same animal can breed again. */
     public static final int COOLDOWN_TICKS = 6000;
-    /** Mating chamber cycle length. */
-    public static final int CHAMBER_CYCLE_TICKS = 400;
+    /** Mating chamber cycle length (about one minute). */
+    public static final int CHAMBER_CYCLE_TICKS = 1200;
     /** One food unit is consumed per completed chamber cycle. */
     public static final int FOOD_PER_CYCLE = 1;
     /** Bounded offspring output queue (prevents infinite item/animal accumulation). */

@@ -102,9 +102,9 @@ public final class GeneCoreStage19FoundationLogicTest {
 
     // ------------------------------------------------------------------ registry
     private static void geneRegistryChecks() {
-        eq(48, GeneRegistry.size(), "registry holds the 48 v1.0 P1 genes");
-        eq(48, GeneCatalog.all().size(), "legacy catalog holds 48 v1.0 P1 genes");
-        eq(48, GeneRegistry.ids().size(), "registry ids list size");
+        eq(50, GeneRegistry.size(), "registry holds the 50 v1.0 P1 genes");
+        eq(50, GeneCatalog.all().size(), "legacy catalog holds 50 v1.0 P1 genes");
+        eq(50, GeneRegistry.ids().size(), "registry ids list size");
         eq("crystal", GeneRegistry.ids().get(8), "registry preserves catalog registration order");
 
         for (Gene gene : GeneCatalog.all()) {
@@ -142,8 +142,8 @@ public final class GeneCoreStage19FoundationLogicTest {
         check(GeneRegistry.get("chicken_lay_egg").effects().stream()
                 .anyMatch(e -> e.kind() == com.genecore.foundation.core.GeneEffect.Kind.ABILITY
                         && e.target().equals("lay_egg")), "chicken_lay_egg ability effect");
-        eq(12, countGenesWithProduction(), "exactly twelve genes grant a production capability");
-        eq(12, totalProductionCapabilities(), "twelve production capabilities in total");
+        eq(13, countGenesWithProduction(), "exactly thirteen genes grant a production capability");
+        eq(13, totalProductionCapabilities(), "thirteen production capabilities in total");
 
         // mutation pool / natural genes / categories parity with the legacy facade
         Set<String> legacyPool = new HashSet<>();
@@ -155,7 +155,7 @@ public final class GeneCoreStage19FoundationLogicTest {
             registryPool.add(d.id());
         }
         eq(legacyPool, registryPool, "mutation pool parity");
-        eq(18, registryPool.size(), "mutation pool size 18 (9 mutation-class + 6 core + 3 variants)");
+        eq(20, registryPool.size(), "mutation pool size 20 (11 mutation-class + 6 core + 3 variants)");
         for (String species : GeneCatalog.SUPPORTED_SPECIES) {
             Set<String> legacyNatural = new HashSet<>();
             for (Gene g : GeneCatalog.naturalGenesOf(species)) {
@@ -171,7 +171,7 @@ public final class GeneCoreStage19FoundationLogicTest {
             eq(GeneCatalog.isMutationCandidate(gene.id()), GeneRegistry.get(gene.id()).mutationCandidate(),
                     "mutationCandidate parity " + gene.id());
         }
-        eq(9, GeneRegistry.byCategory(GeneCategory.fromLegacyName("MUTATION")).size(), "mutation-only category size");
+        eq(11, GeneRegistry.byCategory(GeneCategory.fromLegacyName("MUTATION")).size(), "mutation-only category size");
         Set<String> chickenCompatible = new HashSet<>();
         for (GeneDefinition d : GeneRegistry.compatibleWith("minecraft:chicken")) {
             chickenCompatible.add(d.id());
@@ -288,8 +288,8 @@ public final class GeneCoreStage19FoundationLogicTest {
 
     // ------------------------------------------------------------------ proteins + RNA
     private static void proteinAndRnaChecks() {
-        eq(48, ProteinRegistry.internal().size(), "one internal protein per gene");
-        eq(12, ProteinRegistry.industrial().size(), "twelve industrial proteins");
+        eq(50, ProteinRegistry.internal().size(), "one internal protein per gene");
+        eq(13, ProteinRegistry.industrial().size(), "thirteen industrial proteins");
         Set<String> allowedIndustrialItems = Set.of("minecraft:amethyst_shard", "minecraft:glow_ink_sac",
                 "minecraft:glowstone_dust", "genecore:protein_sample_tube",
                 "genecore:bio_mass", "genecore:bio_fiber", "minecraft:fermented_spider_eye",
@@ -317,8 +317,8 @@ public final class GeneCoreStage19FoundationLogicTest {
                 check(industrial == null, "no industrial protein for non-producer " + def.id());
             }
         }
-        eq(12, genesWithIndustrial, "twelve genes produce industrial proteins");
-        eq(60, ProteinRegistry.all().size(), "protein registry total");
+        eq(13, genesWithIndustrial, "thirteen genes produce industrial proteins");
+        eq(63, ProteinRegistry.all().size(), "protein registry total");
 
         // RNA transcription lifecycle
         RnaTransientPool pool = new RnaTransientPool();

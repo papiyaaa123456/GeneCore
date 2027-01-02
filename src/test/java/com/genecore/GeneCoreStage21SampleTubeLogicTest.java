@@ -284,8 +284,8 @@ public final class GeneCoreStage21SampleTubeLogicTest {
         JsonObject en = readJson(RES.resolve("assets/genecore/lang/en_us.json"));
         JsonObject zh = readJson(RES.resolve("assets/genecore/lang/zh_cn.json"));
         eq(en.keySet(), zh.keySet(), "EN and ZH key sets match");
-        eq(846, en.size(), "English key count after PCR / scanner / extract additions");
-        eq(846, zh.size(), "Chinese key count after PCR / scanner / extract additions");
+        eq(863, en.size(), "English key count after PCR / scanner / extract additions");
+        eq(863, zh.size(), "Chinese key count after PCR / scanner / extract additions");
         eq("DNA Sample Tube", en.get("item.genecore.dna_sample_tube").getAsString(), "EN DNA tube name");
         eq("DNA 采样管", zh.get("item.genecore.dna_sample_tube").getAsString(), "ZH DNA tube name");
         eq("RNA Sample Tube", en.get("item.genecore.rna_sample_tube").getAsString(), "EN RNA tube name");
@@ -402,15 +402,13 @@ public final class GeneCoreStage21SampleTubeLogicTest {
                 "obsolete carrier item classes removed");
 
         for (String resource : List.of("data/genecore/recipe/electrophoresis.json",
-                "data/genecore/recipe/vector_assembly.json", "data/genecore/recipe/pcr.json")) {
+                "data/genecore/recipe/pcr.json")) {
             String text = readResource(resource);
             check(!text.matches("(?s).*\"genecore:(dna|rna|cdna|sequenced_dna|gene_vector|sample_tube|protein)\".*"),
                     "recipe has no removed legacy item id " + resource);
         }
         check(readResource("data/genecore/recipe/electrophoresis.json").contains("\"genecore:dna_sample_tube\""),
                 "electrophoresis consumes unified DNA sample tube");
-        check(readResource("data/genecore/recipe/vector_assembly.json").contains("\"genecore:dna_sample_tube\""),
-                "vector assembly consumes unified DNA sample tube");
         check(readResource("data/genecore/recipe/reverse_transcription.json").contains("\"genecore:rna_sample_tube\""),
                 "reverse transcription consumes fixed RNA sample tube");
         check(readResource("data/genecore/recipe/gene_extraction_feather.json").contains("\"genecore:extract_data\""),

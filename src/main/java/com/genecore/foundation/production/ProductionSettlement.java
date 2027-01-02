@@ -10,6 +10,7 @@ import com.genecore.foundation.core.ProductionState;
 import com.genecore.foundation.expression.ExpressionResult;
 import com.genecore.foundation.gene.GeneDefinition;
 import com.genecore.foundation.gene.GeneRegistry;
+import com.genecore.foundation.phenotype.ResolvedPhenotype;
 
 /**
  * Event-driven production settlement: takes the elapsed game time between two settlements and
@@ -91,8 +92,19 @@ public final class ProductionSettlement {
      */
     public static Result settle(AnimalData animal, ExpressionResult expression, ProductionEnvironment environment,
             long nowGameTime) {
+        return settle(animal, expression, null, environment, nowGameTime);
+    }
+
+    /**
+     * Stage 02 authoritative overload: ability-driven production rules (photosynthesis / water
+     * fixation) are read from the ResolvedPhenotype produced by the unified pipeline, never from
+     * raw genes. The legacy overload remains for pure tests that do not build a full phenotype.
+     */
+    public static Result settle(AnimalData animal, ExpressionResult expression, ResolvedPhenotype phenotype,
+            ProductionEnvironment environment, long nowGameTime) {
         ProductionState state = animal == null ? ProductionState.INITIAL : animal.productionState();
-        ProductionCapability capability = productionCapability(expression);
+        ProductionCapability capability = phenotype != null
+                ? productionCapability(phenotype) : productionCapability(expression);
         if (capability == null) {
             return new Result(Status.IDLE_NO_CAPABILITY, 0, List.of(), 0, state.withLastSettle(nowGameTime), "");
         }
@@ -121,8 +133,10 @@ public final class ProductionSettlement {
             return new Result(Status.SETTLED, 0, List.of(), 0, 0, state, capability.id());
         }
 
-        int nutrientPerCycle = foodCostPerCycle(capability, expression);
-        int waterPerCycle = waterCostPerCycle(expression);
+        int nutrientPerCycle = phenotype != null
+                ? foodCostPerCycle(capability, phenotype) : foodCostPerCycle(capability, expression);
+        int waterPerCycle = phenotype != null
+                ? waterCostPerCycle(phenotype) : waterCostPerCycle(expression);
         int cycles = (int) Math.min(elapsedCycles, MAX_CATCHUP_CYCLES);
         boolean cappedByCatchUp = elapsedCycles > MAX_CATCHUP_CYCLES;
         if (waterPerCycle > 0) {
@@ -164,16 +178,49 @@ public final class ProductionSettlement {
         return new Result(status, 0, List.of(), 0, 0, state.withLastSettle(nowGameTime), capability.id());
     }
 
-    /** Whether the animal expresses the photosynthesis gene/ability. */
-    public static boolean isPhotosynthetic(ExpressionResult expression) {
-        return expression != null && (expression.hasAbility(PHOTOSYNTHESIS_GENE)
-                || expression.hasGene(PHOTOSYNTHESIS_GENE));
+    /** Whether the resolved phenotype grants an executable photosynthesis ability. */
+    public static boolean isPhotosynthetic(ResolvedPhenotype phenotype) {
+        return phenotype != null && phenotype.isAbilityExecutable(PHOTOSYNTHESIS_GENE);
     }
 
-    /** Whether the animal expresses the water fixation gene/ability. */
+    /** Whether the resolved phenotype grants an executable water fixation ability. */
+    public static boolean hasWaterFixation(ResolvedPhenotype phenotype) {
+        return phenotype != null && phenotype.isAbilityExecutable(WATER_FIXATION_GENE);
+    }
+
+    public static ProductionCapability productionCapability(ResolvedPhenotype phenotype) {
+        if (phenotype == null) {
+            return null;
+        }
+        if (isPhotosynthetic(phenotype)) {
+            for (ProductionCapability capability : phenotype.productionCapabilities()) {
+                if (BIOMASS_ITEM.equals(capability.outputItemId())) {
+                    return capability;
+                }
+            }
+        }
+        return phenotype.primaryProductionCapability();
+    }
+
+    public static int foodCostPerCycle(ProductionCapability capability, ResolvedPhenotype phenotype) {
+        if (isPhotosynthetic(phenotype) || hasWaterFixation(phenotype)) {
+            return 0;
+        }
+        return nutrientCostPerCycle(capability, phenotype.metabolism().nutrientDemand());
+    }
+
+    public static int waterCostPerCycle(ResolvedPhenotype phenotype) {
+        return hasWaterFixation(phenotype) ? 0 : WATER_PER_CYCLE;
+    }
+
+    /** Whether the resolved expression grants the photosynthesis ability (legacy convenience). */
+    public static boolean isPhotosynthetic(ExpressionResult expression) {
+        return expression != null && expression.hasAbility(PHOTOSYNTHESIS_GENE);
+    }
+
+    /** Whether the resolved expression grants the water fixation ability. */
     public static boolean hasWaterFixation(ExpressionResult expression) {
-        return expression != null && (expression.hasAbility(WATER_FIXATION_GENE)
-                || expression.hasGene(WATER_FIXATION_GENE));
+        return expression != null && expression.hasAbility(WATER_FIXATION_GENE);
     }
 
     /**
@@ -214,10 +261,15 @@ public final class ProductionSettlement {
 
     /** Nutrient units consumed per cycle, scaled by the animal's metabolism (gene-driven). */
     public static int nutrientCostPerCycle(ProductionCapability capability, ExpressionResult expression) {
-        if (capability.nutrientCost() <= 0) {
+        float demand = expression == null ? 1.0f : expression.metabolism().nutrientDemand();
+        return nutrientCostPerCycle(capability, demand);
+    }
+
+    public static int nutrientCostPerCycle(ProductionCapability capability, float nutrientDemand) {
+        if (capability == null || capability.nutrientCost() <= 0) {
             return 0;
         }
-        float demand = expression == null ? 1.0f : expression.metabolism().nutrientDemand();
+        float demand = Float.isFinite(nutrientDemand) && nutrientDemand > 0.0f ? nutrientDemand : 1.0f;
         return Math.max(1, Math.round(capability.nutrientCost() * demand));
     }
 

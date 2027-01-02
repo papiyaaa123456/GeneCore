@@ -34,7 +34,17 @@ public record GeneDefinition(
         sourceSpecies = sourceSpecies == null ? "" : sourceSpecies.trim();
         category = category == null ? GeneCategory.PHYSICAL : category;
         compatibleSpecies = compatibleSpecies == null ? Set.of() : Set.copyOf(compatibleSpecies);
-        conflicts = conflicts == null ? Set.of() : Set.copyOf(conflicts);
+        if (conflicts == null || conflicts.isEmpty()) {
+            conflicts = Set.of();
+        } else {
+            java.util.LinkedHashSet<String> normalizedConflicts = new java.util.LinkedHashSet<>();
+            for (String conflict : conflicts) {
+                if (conflict != null && !conflict.isBlank()) {
+                    normalizedConflicts.add(normalize(conflict));
+                }
+            }
+            conflicts = Set.copyOf(normalizedConflicts);
+        }
         metadata = metadata == null ? GeneMetadata.DEFAULT : metadata;
         // Production capabilities declared in metadata may omit sourceGene; fill it from the owner.
         boolean needsOwner = false;

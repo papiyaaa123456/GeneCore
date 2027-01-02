@@ -14,14 +14,18 @@ import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
 import net.neoforged.neoforge.items.SlotItemHandler;
 
-/** Stage 20 Automated Mating Chamber menu: food slot, offspring output slot, parent/progress data. */
+/** Stage 20 Automated Mating Chamber menu: food, offspring output, individual input/output slots. */
 public class MatingChamberMenu extends AbstractContainerMenu {
     public static final int TEXTURE_WIDTH = 176;
     public static final int TEXTURE_HEIGHT = 166;
-    public static final int FOOD_X = 40;
-    public static final int FOOD_Y = 36;
-    public static final int OUTPUT_X = 128;
-    public static final int OUTPUT_Y = 36;
+    public static final int FOOD_X = 12;
+    public static final int FOOD_Y = 22;
+    public static final int OUTPUT_X = 146;
+    public static final int OUTPUT_Y = 64;
+    public static final int ANIMAL_INPUT_X = 12;
+    public static final int ANIMAL_INPUT_Y = 44;
+    public static final int ANIMAL_OUTPUT_X = 34;
+    public static final int ANIMAL_OUTPUT_Y = 44;
     public static final int PLAYER_INV_Y = 84;
     public static final int HOTBAR_Y = 142;
 
@@ -44,6 +48,8 @@ public class MatingChamberMenu extends AbstractContainerMenu {
         this.data = containerData;
         this.addSlot(new SlotItemHandler(handler, MatingChamberBlockEntity.SLOT_FOOD, FOOD_X, FOOD_Y));
         this.addSlot(new SlotItemHandler(handler, MatingChamberBlockEntity.SLOT_OUTPUT, OUTPUT_X, OUTPUT_Y));
+        this.addSlot(new SlotItemHandler(handler, MatingChamberBlockEntity.SLOT_ANIMAL_INPUT, ANIMAL_INPUT_X, ANIMAL_INPUT_Y));
+        this.addSlot(new SlotItemHandler(handler, MatingChamberBlockEntity.SLOT_ANIMAL_OUTPUT, ANIMAL_OUTPUT_X, ANIMAL_OUTPUT_Y));
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 9; col++) {
                 this.addSlot(new Slot(playerInventory, col + row * 9 + 9, 8 + col * 18, PLAYER_INV_Y + row * 18));
@@ -76,6 +82,10 @@ public class MatingChamberMenu extends AbstractContainerMenu {
     public int getParentBGenes() { return this.data(MatingChamberBlockEntity.DATA_B_GENES); }
     public int getParentAMutations() { return this.data(MatingChamberBlockEntity.DATA_A_MUTATIONS); }
     public int getParentBMutations() { return this.data(MatingChamberBlockEntity.DATA_B_MUTATIONS); }
+    public int getParentAType() { return this.data(MatingChamberBlockEntity.DATA_A_TYPE); }
+    public int getParentAStage() { return this.data(MatingChamberBlockEntity.DATA_A_STAGE); }
+    public int getParentBType() { return this.data(MatingChamberBlockEntity.DATA_B_TYPE); }
+    public int getParentBStage() { return this.data(MatingChamberBlockEntity.DATA_B_STAGE); }
     public int getCycles() { return this.data(MatingChamberBlockEntity.DATA_CYCLES); }
 
     @Override
@@ -91,7 +101,7 @@ public class MatingChamberMenu extends AbstractContainerMenu {
             if (!this.moveItemStackTo(stack, machineSlots, this.slots.size(), true)) {
                 return ItemStack.EMPTY;
             }
-        } else if (!this.moveItemStackTo(stack, 0, 1, false)) {
+        } else if (!this.moveItemStackTo(stack, 0, machineSlots, false)) {
             return ItemStack.EMPTY;
         }
         if (stack.isEmpty()) {

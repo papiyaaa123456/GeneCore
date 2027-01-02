@@ -100,6 +100,8 @@ public final class GeneIds {
     public static final String TAIL_CLUB = "tail_club";
     public static final String IMPACT_CUSHION = "impact_cushion";
     public static final String VENOM_FANG = "venom_fang";
+    public static final String PHOTOSYNTHESIS = "photosynthesis";
+    public static final String WATER_FIXATION = "water_fixation";
 
     private GeneIds() {
     }

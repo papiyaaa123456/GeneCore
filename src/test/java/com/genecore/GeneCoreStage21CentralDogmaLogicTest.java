@@ -513,7 +513,7 @@ public final class GeneCoreStage21CentralDogmaLogicTest {
 
     // ------------------------------------------------------------------ RNA
     private static void rnaChecks() {
-        eq(60, RnaTypeRegistry.size(), "one natural RNA type per registered protein");
+        eq(63, RnaTypeRegistry.size(), "one natural RNA type per registered protein");
         eq(ProteinRegistry.all().size(), RnaTypeRegistry.size(), "RNA registry matches protein registry");
         RnaType crystalRna = RnaTypeRegistry.forProtein("crystal_nucleation_enzyme");
         RnaType crystalInternal = RnaTypeRegistry.forProtein("crystal_lattice_protein");
@@ -640,9 +640,9 @@ public final class GeneCoreStage21CentralDogmaLogicTest {
 
     // ------------------------------------------------------------------ proteins
     private static void proteinChecks() {
-        eq(12, ProteinRegistry.industrial().size(), "twelve natural industrial proteins remain");
-        eq(48, ProteinRegistry.internal().size(), "forty-eight v1.0 P1 internal proteins remain");
-        eq(12L, ProteinRegistry.all().stream().filter(ProteinRegistry::materializable).count(),
+        eq(13, ProteinRegistry.industrial().size(), "thirteen natural industrial proteins remain");
+        eq(50, ProteinRegistry.internal().size(), "fifty v1.0 P1 internal proteins remain");
+        eq(13L, ProteinRegistry.all().stream().filter(ProteinRegistry::materializable).count(),
                 "only industrial proteins are materializable");
         for (String id : List.of("crystal_nucleation_enzyme", "biofluorescein_synthase", "luminous_photoprotein",
                 "cryo_industrial_enzyme", "thermostable_industrial_enzyme", "venom_industrial_enzyme")) {
@@ -758,8 +758,8 @@ public final class GeneCoreStage21CentralDogmaLogicTest {
     private static void resourceChecks() {
         JsonObject en = loadJson("assets/genecore/lang/en_us.json");
         JsonObject zh = loadJson("assets/genecore/lang/zh_cn.json");
-        eq(846, en.size(), "English language key count");
-        eq(846, zh.size(), "Chinese language key count");
+        eq(863, en.size(), "English language key count");
+        eq(863, zh.size(), "Chinese language key count");
         for (String key : List.of("container.genecore.dna_editor", "container.genecore.pcr_cycler",
                 "container.genecore.dna_transcriber",
                 "container.genecore.protein_synthesizer", "gui.genecore.status.copy_tier_too_low",
@@ -790,7 +790,7 @@ public final class GeneCoreStage21CentralDogmaLogicTest {
                     "RNA validation translation " + status.id());
         }
 
-        String[] machines = {"dna_editor", "pcr_cycler", "dna_transcriber", "protein_synthesizer"};
+        String[] machines = {"pcr_cycler", "dna_transcriber", "protein_synthesizer"};
         for (String id : machines) {
             check(loadJson("assets/genecore/blockstates/" + id + ".json").has("variants"), "blockstate " + id);
             JsonObject variants = loadJson("assets/genecore/blockstates/" + id + ".json").getAsJsonObject("variants");

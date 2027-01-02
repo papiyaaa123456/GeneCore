@@ -331,3 +331,43 @@ tasks.register('stage38LogicTest', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.genecore.GeneCoreStage38OpenExtensionLogicTest'
 }
+
+tasks.register('stage01ExampleRun', JavaExec) {
+    group = 'verification'
+    description = 'Runs the Stage 01 extension/replacement addon example headlessly against the public API.'
+    dependsOn tasks.named('exampleAddonClasses')
+    classpath = sourceSets.exampleAddon.runtimeClasspath
+    mainClass = 'com.example.genecoreaddon.Stage01AddonExampleDemo'
+}
+
+tasks.register('stage01LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 01 pure-Java checks: unified gene source, effect execution, appearance, phenotype preview, host adaptation, extension/replacement, wire isolation and cache performance.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage01UnifiedArchitectureLogicTest'
+}
+
+tasks.register('stage01ReviewFixesLogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs regression checks for the four Stage 01 review fixes: addon compatibility conflicts, atomic addon rollback, phenotype cache validity and bounded wire decoding.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage01ReviewFixesLogicTest'
+}
+
+tasks.register('stage39LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs pure-Java checks for photosynthesis biomass production and same-species mating chamber breeding.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage39BreedingProductionLogicTest'
+}
+
+tasks.register('stage02LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 02 pure-Java checks for unified ability registry/status diagnostics, all built-in executors, species adapters, override bindings, cache/wire consistency and hardcoded-species audit.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage02UnifiedAbilityLogicTest'
+}

@@ -130,12 +130,14 @@ public record Gene(
     }
 
     public ResourceLocation rl() {
-        return ResourceLocation.fromNamespaceAndPath("genecore", this.id);
+        String full = this.fullId();
+        int separator = full.indexOf(':');
+        return ResourceLocation.fromNamespaceAndPath(full.substring(0, separator), full.substring(separator + 1));
     }
 
-    /** Full id, e.g. {@code genecore:chicken_feather}. */
+    /** Full id, e.g. {@code genecore:chicken_feather} or {@code addon:custom_gene}. */
     public String fullId() {
-        return "genecore:" + this.id;
+        return this.id.indexOf(':') >= 0 ? this.id : "genecore:" + this.id;
     }
 
     public boolean isCompatibleWith(String speciesId) {
@@ -147,17 +149,28 @@ public record Gene(
     }
 
     public boolean conflictsWith(String geneId) {
-        return this.conflicts.contains(geneId);
+        if (geneId == null) {
+            return false;
+        }
+        String target = GeneDefinition.normalize(geneId);
+        for (String conflict : this.conflicts) {
+            if (GeneDefinition.normalize(conflict).equals(target)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Translation key for the gene name. */
     public String nameKey() {
-        return "gene.genecore." + this.id;
+        String full = this.fullId();
+        int separator = full.indexOf(':');
+        return "gene." + full.substring(0, separator) + "." + full.substring(separator + 1);
     }
 
     /** Translation key for the gene description. */
     public String descriptionKey() {
-        return "gene.genecore." + this.id + ".desc";
+        return nameKey() + ".desc";
     }
 
     /** Translation key for the source species (or "mutation"). */

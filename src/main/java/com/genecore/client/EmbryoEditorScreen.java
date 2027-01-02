@@ -270,6 +270,7 @@ public class EmbryoEditorScreen extends AbstractContainerScreen<MachineMenu> {
                         "gui.genecore.combination." + result.combinationId() + ".effect"), 0xFFE8D6A0, 4);
                 lines.add(PreviewLine.spacer());
             }
+            this.appendPhenotypeSummary(lines, result);
             boolean first = true;
             for (EmbryoEditorPreview.FunctionView function : result.functions()) {
                 if (!first) {
@@ -301,8 +302,115 @@ public class EmbryoEditorScreen extends AbstractContainerScreen<MachineMenu> {
         }
     }
 
-    private void addWrapped(List<PreviewLine> lines, Component text, int color, int indent) {
-        int width = Math.max(20, LIST_W - 2 - indent);
+    private void appendPhenotypeSummary(List<PreviewLine> lines, EmbryoEditorPreview.Result result) {
+        com.genecore.foundation.phenotype.ResolvedPhenotype phenotype = result.phenotype();
+        if (phenotype == null) {
+            return;
+        }
+        if (!phenotype.attributes().isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (com.genecore.foundation.phenotype.ResolvedAttributeEffect effect : phenotype.attributes()) {
+                if (sb.length() > 0) {
+                    sb.append(", ");
+                }
+                sb.append(effect.target().replace('_', ' '));
+                boolean multiplied = com.genecore.foundation.phenotype.ResolvedAttributeEffect.ADD_MULTIPLIED_BASE
+                        .equals(effect.operation());
+                sb.append(multiplied
+                        ? String.format(java.util.Locale.ROOT, " %+.0f%%", effect.amount() * 100.0f)
+                        : String.format(java.util.Locale.ROOT, " %+.2f", effect.amount()));
+            }
+            this.addWrapped(lines, TextOverrides.component(
+                    "gui.genecore.embryo_editor.phenotype.attributes", sb), CYAN_LIGHT, 0);
+        }
+        if (!phenotype.mobEffects().isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (com.genecore.foundation.phenotype.ResolvedMobEffect effect : phenotype.mobEffects()) {
+                if (sb.length() > 0) {
+                    sb.append(", ");
+                }
+                sb.append(effect.target().replace('_', ' '));
+                if (effect.amplifier() > 0) {
+                    sb.append(' ').append(effect.amplifier() + 1);
+                }
+            }
+            this.addWrapped(lines, TextOverrides.component(
+                    "gui.genecore.embryo_editor.phenotype.effects", sb), BODY_TEXT, 0);
+        }
+        if (!phenotype.resolvedAbilities().isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (com.genecore.foundation.phenotype.ResolvedAbility ability : phenotype.resolvedAbilities()) {
+                if (!ability.expressed()) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append(", ");
+                }
+                sb.append(ability.id().replace('_', ' '));
+                if (!ability.executedByExecutor()) {
+                    sb.append(" (!)");
+                }
+            }
+            if (sb.length() > 0) {
+                this.addWrapped(lines, TextOverrides.component(
+                        "gui.genecore.embryo_editor.phenotype.abilities", sb), GREEN, 0);
+            }
+        }
+        if (!phenotype.productionCapabilities().isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (com.genecore.foundation.core.ProductionCapability capability : phenotype.productionCapabilities()) {
+                if (sb.length() > 0) {
+                    sb.append(", ");
+                }
+                String item = capability.outputItemId();
+                int colon = item.indexOf(':');
+                sb.append(colon >= 0 ? item.substring(colon + 1).replace('_', ' ') : item)
+                        .append(" ×").append(capability.outputCount());
+            }
+            this.addWrapped(lines, TextOverrides.component(
+                    "gui.genecore.embryo_editor.phenotype.production", sb), AMBER, 0);
+        }
+        com.genecore.foundation.phenotype.ResolvedAppearance appearance = phenotype.appearance();
+        StringBuilder appearanceText = new StringBuilder();
+        appearanceText.append(String.format(java.util.Locale.ROOT, "×%.2f", appearance.bodyScale()));
+        if (appearance.scaleX() != appearance.scaleY() || appearance.scaleY() != appearance.scaleZ()) {
+            appearanceText.append(String.format(java.util.Locale.ROOT, " (%.2f/%.2f/%.2f)",
+                    appearance.scaleX(), appearance.scaleY(), appearance.scaleZ()));
+        }
+        if (!appearance.expressedTraits().isEmpty()) {
+            appearanceText.append(" · ").append(appearance.expressedTraits().size()).append(" traits");
+        }
+        if (!appearance.layers().isEmpty()) {
+            appearanceText.append(" · ").append(appearance.layers().size()).append(" layers");
+        }
+        this.addWrapped(lines, TextOverrides.component(
+                "gui.genecore.embryo_editor.phenotype.appearance", appearanceText), BODY_TEXT, 0);
+        StringBuilder limits = new StringBuilder();
+        for (com.genecore.foundation.phenotype.PhenotypeDiagnostic diagnostic : phenotype.diagnostics()) {
+            if (diagnostic.code().contains("UNSUPPORTED") || diagnostic.code().contains("NOT_EXECUTABLE")
+                    || diagnostic.code().contains("STAGE_RESTRICTED") || diagnostic.code().contains("MISSING")
+                    || diagnostic.code().contains("UNKNOWN_APPEARANCE")) {
+                if (limits.length() > 0) {
+                    limits.append(", ");
+                }
+                limits.append(diagnostic.code().toLowerCase(java.util.Locale.ROOT).replace('_', ' '))
+                        .append(' ').append(diagnostic.subject());
+            }
+        }
+        if (!appearance.suppressedTraits().isEmpty()) {
+            if (limits.length() > 0) {
+                limits.append(", ");
+            }
+            limits.append("suppressed ").append(String.join("/", appearance.suppressedTraits()));
+        }
+        if (limits.length() > 0) {
+            this.addWrapped(lines, TextOverrides.component(
+                    "gui.genecore.embryo_editor.phenotype.limits", limits), DIM, 0);
+        }
+        lines.add(PreviewLine.spacer());
+    }
+
+    private void addWrapped(List<PreviewLine> lines, Component text, int color, int indent) {        int width = Math.max(20, LIST_W - 2 - indent);
         List<FormattedCharSequence> wrapped = this.font.split(text, width);
         if (wrapped.isEmpty()) {
             lines.add(PreviewLine.spacer());

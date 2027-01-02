@@ -120,7 +120,7 @@ public final class GeneCoreStage33RecipeViewerLogicTest {
     }
 
     private static void defaultCarrierChecks() {
-        for (String recipe : List.of("GeneScanRecipe", "PcrRecipe", "ReverseTranscriptionRecipe", "VectorAssemblyRecipe")) {
+        for (String recipe : List.of("GeneScanRecipe", "PcrRecipe", "ReverseTranscriptionRecipe")) {
             String source = read("src/main/java/com/genecore/recipe/" + recipe + ".java");
             check(source.contains("new ItemStack(com.genecore.registry.ModItems.DNA_SAMPLE_TUBE.get())"),
                     recipe + " default result must be untagged DNA");
@@ -152,12 +152,12 @@ public final class GeneCoreStage33RecipeViewerLogicTest {
         String jei = read("src/main/java/com/genecore/compat/jei/GeneCoreJeiPlugin.java");
         String emi = read("src/main/java/com/genecore/compat/emi/GeneCoreEmiPlugin.java");
         for (String method : List.of("RecipeSpectrum.scans(", "RecipeSpectrum.pcr(", "RecipeSpectrum.reverseTranscriptions(",
-                "RecipeSpectrum.gels(", "RecipeSpectrum.vectors(", "RecipeSpectrum.embryos(", "RecipeSpectrum.incubations(",
+                "RecipeSpectrum.gels(", "RecipeSpectrum.embryos(", "RecipeSpectrum.incubations(",
                 "RecipeSpectrum.transcriptions(", "RecipeSpectrum.proteins(")) {
             check(jei.contains(method), "JEI must use concrete spectrum: " + method);
         }
         for (String method : List.of("RecipeSpectrum.scans(", "RecipeSpectrum.pcr(", "RecipeSpectrum.reverseTranscriptions(",
-                "RecipeSpectrum.gels(", "RecipeSpectrum.vectors(", "RecipeSpectrum.embryos(", "RecipeSpectrum.incubations(",
+                "RecipeSpectrum.gels(", "RecipeSpectrum.embryos(", "RecipeSpectrum.incubations(",
                 "RecipeSpectrum.transcriptions(", "RecipeSpectrum.proteins(")) {
             check(emi.contains(method), "EMI must use concrete spectrum: " + method);
         }
@@ -207,8 +207,8 @@ public final class GeneCoreStage33RecipeViewerLogicTest {
     private static void languageChecks() {
         JsonObject zh = JsonParser.parseString(read("src/main/resources/assets/genecore/lang/zh_cn.json")).getAsJsonObject();
         JsonObject en = JsonParser.parseString(read("src/main/resources/assets/genecore/lang/en_us.json")).getAsJsonObject();
-        eq(846, zh.size(), "zh language key count");
-        eq(846, en.size(), "en language key count");
+        eq(863, zh.size(), "zh language key count");
+        eq(863, en.size(), "en language key count");
         for (String removed : List.of("item.genecore.biological_sample", "item.genecore.biological_sample.named",
                 "gui.genecore.jei.example_product", "gui.genecore.jei.rt_display_only")) {
             check(!zh.has(removed) && !en.has(removed), "removed key absent from both languages: " + removed);
@@ -231,6 +231,6 @@ public final class GeneCoreStage33RecipeViewerLogicTest {
         // Keep the embedded JSON map check meaningful for key equality.
         check(zh.keySet().equals(en.keySet()), "zh/en keys must match after edits");
         Map<String, ?> zhMap = zh.asMap();
-        check(zhMap.size() == 846, "zh map size matches");
+        check(zhMap.size() == 863, "zh map size matches");
     }
 }

@@ -26,6 +26,9 @@ import com.genecore.foundation.gene.GeneAllele;
 import com.genecore.foundation.gene.GeneDefinition;
 import com.genecore.foundation.gene.GeneRegistry;
 import com.genecore.foundation.gene.Genome;
+import com.genecore.foundation.phenotype.EffectResolution;
+import com.genecore.foundation.phenotype.EffectResolver;
+import com.genecore.foundation.phenotype.PhenotypeContext;
 
 /**
  * The single unified gene expression service.
@@ -131,13 +134,12 @@ public final class ExpressionService {
 
     private static ExpressionResult buildResult(ExpressionInput input, Set<String> active,
             List<GeneAllele> activeAlleles, Set<String> suppressed) {
-        List<String> abilities = new ArrayList<>();
         Set<String> traits = new LinkedHashSet<>();
         List<ProductionCapability> capabilities = new ArrayList<>();
         List<EnvironmentRequirement> environment = new ArrayList<>();
         Set<String> environmentIds = new HashSet<>();
         List<String> functionalGeneIds = new ArrayList<>();
-        MetabolismProfile metabolism = MetabolismProfile.BASE;
+        List<GeneDefinition> functionalDefinitions = new ArrayList<>();
 
         for (GeneAllele allele : activeAlleles) {
             GeneDefinition definition = GeneRegistry.get(allele.geneId());
@@ -152,14 +154,7 @@ public final class ExpressionService {
                 // production, environment, in-vivo RNA/protein translation).
                 continue;
             }
-            for (GeneEffect effect : definition.effects()) {
-                if (effect.kind() == GeneEffect.Kind.ABILITY && !effect.target().isEmpty()
-                        && !abilities.contains(effect.target())) {
-                    abilities.add(effect.target());
-                } else if (effect.kind() == GeneEffect.Kind.METABOLISM) {
-                    metabolism = applyMetabolism(metabolism, effect);
-                }
-            }
+            functionalDefinitions.add(definition);
             for (ProductionCapability capability : definition.productionCapabilities()) {
                 capabilities.add(capability);
             }
@@ -170,6 +165,14 @@ public final class ExpressionService {
             }
             functionalGeneIds.add(definition.id());
         }
+
+        // Unified effect resolution: abilities and metabolism come from the same contribution
+        // resolver that PhenotypeResolver uses for attributes, status effects and custom effects.
+        PhenotypeContext context = new PhenotypeContext(input.speciesId(), input.growthStage(),
+                input.growthFactor(), input.combinationId(), List.copyOf(active));
+        EffectResolution effectResolution = EffectResolver.resolve(functionalDefinitions, context);
+        List<String> abilities = EffectResolver.abilityIds(effectResolution);
+        MetabolismProfile metabolism = effectResolution.metabolism();
 
         // Stage 21 in-vivo central dogma pass: active functional DNA genes -> temporary RNA payloads
         // -> functional proteins -> RNA released. Appearance-only genes are skipped above.

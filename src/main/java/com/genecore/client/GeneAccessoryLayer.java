@@ -1,12 +1,16 @@
 package com.genecore.client;
 
-import com.genecore.GeneCore;
 import com.genecore.client.model.GeneAccessoryModel;
 import com.genecore.client.model.MutantMobModel;
 import com.genecore.entities.LumenWeaverEntity;
+import com.genecore.foundation.phenotype.ResolvedAppearance;
+import com.genecore.foundation.phenotype.ResolvedAppearanceLayer;
+import com.genecore.genecore.GeneticProfile;
+import com.genecore.genecore.GrowthStage;
 import com.genecore.genecore.MobAppearance;
 import com.genecore.genecore.MutantVariant;
 import com.genecore.genecore.MutantVariantEngine;
+import com.genecore.genecore.PhenotypeRuntime;
 import com.genecore.registry.ModAttachments;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -30,33 +34,11 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.api.distmarker.OnlyIn;
 
 /**
- * Draws every appearance-changing gene as visible textured geometry on any living entity.
- *
- * <p>Dedicated chicken/cow/sheep mutant models already render the classic crystal/armor/feather/
- * spike/glow addons and the native variant parts, so those are skipped only when the species model
- * owns them. Every other trait (hide, thorn armor, frost armor, luminous, bioluminescence, claws,
- * fins, spideret, tail club, venom fangs) and all classic traits on other hosts are drawn here.
- * The layer is attached to every living renderer, which makes the same visuals appear in the
- * embryo editor preview without duplicating animal models.</p>
+ * Generic accessory renderer. It iterates resolved appearance layers and maps adapter-neutral part
+ * keys to the shared accessory model; there are no gene-id conditions or texture decisions here.
  */
 @OnlyIn(Dist.CLIENT)
 public class GeneAccessoryLayer<T extends LivingEntity, M extends EntityModel<T>> extends RenderLayer<T, M> {
-    private static final ResourceLocation CRYSTAL = tex("gene_crystal.png");
-    private static final ResourceLocation ARMOR = tex("gene_armor.png");
-    private static final ResourceLocation THORN = tex("gene_thorn.png");
-    private static final ResourceLocation FEATHER = tex("gene_feather.png");
-    private static final ResourceLocation HIDE = tex("gene_hide.png");
-    private static final ResourceLocation FROST = tex("gene_frost.png");
-    private static final ResourceLocation SILK = tex("gene_silk.png");
-    private static final ResourceLocation TAIL = tex("gene_tail.png");
-    private static final ResourceLocation FANG = tex("gene_fang.png");
-    private static final ResourceLocation CLAW = tex("gene_claw.png");
-    private static final ResourceLocation FIN = tex("gene_fin.png");
-    private static final ResourceLocation LUMINOUS = tex("gene_luminous.png");
-    private static final ResourceLocation BIOLUM = tex("gene_biolum.png");
-    private static final ResourceLocation GLOW = tex("gene_glow.png");
-    private static final ResourceLocation VENOM = tex("gene_venom.png");
-
     private final GeneAccessoryModel model;
 
     public GeneAccessoryLayer(RenderLayerParent<T, M> parent, GeneAccessoryModel model) {
@@ -64,43 +46,29 @@ public class GeneAccessoryLayer<T extends LivingEntity, M extends EntityModel<T>
         this.model = model;
     }
 
-    private static ResourceLocation tex(String name) {
-        return GeneCore.rl("textures/entity/" + name);
-    }
-
     @Override
     public void render(PoseStack poseStack, MultiBufferSource buffer, int packedLight, T entity, float limbSwing,
             float limbSwingAmount, float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
-        if (!entity.hasData(ModAttachments.GENETIC_PROFILE.get())
-                || entity.getData(ModAttachments.GENETIC_PROFILE.get()).isEmpty()) {
+        if (!entity.hasData(ModAttachments.GENETIC_PROFILE.get())) {
             return;
         }
-        MobAppearance app = MobAppearance.of(entity);
-        if (!app.hasAccessoryGeometry()) {
+        GeneticProfile profile = entity.getData(ModAttachments.GENETIC_PROFILE.get());
+        if (profile.isEmpty()) {
             return;
         }
+        ResolvedAppearance appearance = PhenotypeRuntime.of(entity, profile).appearance();
+        boolean hasAccessory = appearance.layers().stream().anyMatch(ResolvedAppearanceLayer::isAccessory);
+        if (!hasAccessory) {
+            return;
+        }
+        MobAppearance app = MobAppearance.from(entity, profile);
         boolean speciesModel = this.getParentModel() instanceof MutantMobModel;
-        // The lumen weaver's own model already owns its fangs, spinneret and eight legs; the
-        // generic ground-level claw/venom parts would only appear as floating dots under it.
+        // The lumen weaver's own model already owns its fangs, spinneret and eight legs.
         boolean lumenWeaver = entity instanceof LumenWeaverEntity;
         MutantVariant variant = MutantVariantEngine.variantOf(entity);
         int alpha = app.stage().alphaByte();
-        int white = tint(0xFFFFFF, alpha);
-        // Per-host body anchor: the shared mesh was authored around y~6-12 model pixels, which is
-        // buried inside the low-slung cow/sheep torso (top around y=2) and floats slightly above a
-        // chicken's back (top around y=13). Lift/drop the non-ground parts so every trait actually
-        // sits on the host's silhouette instead of staying hidden inside it.
-        float bodyLift;
-        if (entity instanceof Cow || entity instanceof Sheep) {
-            bodyLift = -0.30F;
-        } else if (entity instanceof Chicken) {
-            bodyLift = 0.16F;
-        } else {
-            bodyLift = 0.0F;
-        }
-
-        // Fit the shared vanilla-proportioned mesh to the entity's hitbox and anchor its feet
-        // (model y = 24 px) to the ground even when miniature/slender scaling is active.
+        float bodyLift = entity instanceof Cow || entity instanceof Sheep ? -0.30F
+                : entity instanceof Chicken ? 0.16F : 0.0F;
         float widthScale = clamp(entity.getBbWidth() / 0.65F, 0.55F, 1.35F);
         float heightScale = clamp(entity.getBbHeight() / 1.5F, 0.55F, 1.35F);
         poseStack.pushPose();
@@ -110,71 +78,82 @@ public class GeneAccessoryLayer<T extends LivingEntity, M extends EntityModel<T>
             poseStack.pushPose();
             poseStack.translate(0.0F, bodyLift, 0.0F);
             try {
-                if (app.crystal() && !speciesModel) {
-                    draw(poseStack, buffer, packedLight, CRYSTAL, this.model.crystal,
-                            tint(app.crystalPrimary(), alpha), false, false);
-                }
-                if (app.armor() && !speciesModel) {
-                    draw(poseStack, buffer, packedLight, ARMOR, this.model.armor, white, false, false);
-                }
-                if (app.spike() && !speciesModel) {
-                    int spikeColor = app.toxicSpines() ? tint(0xFF86EFAC, alpha) : white;
-                    draw(poseStack, buffer, packedLight, FANG, this.model.spikes, spikeColor, false, false);
-                }
-                if (app.feather() && !speciesModel) {
-                    draw(poseStack, buffer, packedLight, FEATHER, this.model.feathers, white, false, false);
-                }
-                if (app.hide()) {
-                    draw(poseStack, buffer, packedLight, HIDE, this.model.hide, white, false, false);
-                }
-                if (app.thorn() && variant != MutantVariant.THORN_COW) {
-                    draw(poseStack, buffer, packedLight, THORN, this.model.thorn,
-                            tint(0xFFA855F7, alpha), false, false);
-                }
-                if (app.frost() && variant != MutantVariant.FROST_CRYSTAL_SHEEP) {
-                    draw(poseStack, buffer, packedLight, FROST, this.model.frost,
-                            tint(app.crystalPrimary(), alpha), false, false);
-                }
-                if (app.luminous() && variant != MutantVariant.LUMINOUS_CHICKEN) {
-                    draw(poseStack, buffer, LightTexture.FULL_BRIGHT, LUMINOUS, this.model.luminous,
-                            white, true, false);
-                }
-                if (app.bioluminescence()) {
-                    draw(poseStack, buffer, LightTexture.FULL_BRIGHT, BIOLUM, this.model.biolum,
-                            tint(0xFF9FF7E8, alpha), true, false);
-                }
-                if (app.glow()) {
-                    draw(poseStack, buffer, LightTexture.FULL_BRIGHT, GLOW, this.model.glow,
-                            tint(app.glowColor(), alpha), true, false);
-                }
-                if (app.fins()) {
-                    draw(poseStack, buffer, packedLight, FIN, this.model.fins,
-                            tint(0xFF7DD3FC, Math.max(alpha, 180)), false, true);
-                }
-                if (app.silk() && !lumenWeaver) {
-                    draw(poseStack, buffer, packedLight, SILK, this.model.silk,
-                            tint(0xFFB5F5EC, alpha), false, false);
-                }
-                if (app.tailClub()) {
-                    draw(poseStack, buffer, packedLight, TAIL, this.model.tail, white, false, false);
-                }
-                if (app.venomFangs() && !lumenWeaver) {
-                    draw(poseStack, buffer, packedLight, FANG, this.model.fangs,
-                            tint(0xFFE9D5FF, alpha), false, false);
-                    draw(poseStack, buffer, LightTexture.FULL_BRIGHT, VENOM, this.model.venomDrops,
-                            white, true, false);
+                for (ResolvedAppearanceLayer layer : appearance.layers()) {
+                    if (!layer.isAccessory() || "claws".equals(layer.partKey())) {
+                        continue;
+                    }
+                    if (shouldSkip(layer.partKey(), speciesModel, lumenWeaver, variant)) {
+                        continue;
+                    }
+                    ModelPart part = partFor(layer.partKey());
+                    ResourceLocation texture = ResourceLocation.tryParse(layer.textureKey());
+                    if (part == null || texture == null) {
+                        continue;
+                    }
+                    int layerAlpha = "fins".equals(layer.partKey()) ? Math.max(alpha, 180) : alpha;
+                    int color = tint(layer.tintArgb(), layerAlpha);
+                    boolean translucent = layer.translucent() || "fins".equals(layer.partKey());
+                    draw(poseStack, buffer, layer.emissive() ? LightTexture.FULL_BRIGHT : packedLight,
+                            texture, part, color, layer.emissive(), translucent);
                 }
             } finally {
                 poseStack.popPose();
             }
             // Ground-level talons stay anchored to the feet rather than following the body lift.
-            if (app.claws() && !lumenWeaver) {
-                draw(poseStack, buffer, packedLight, CLAW, this.model.claws,
-                        tint(0xFFD6F3FF, alpha), false, false);
+            if (!lumenWeaver) {
+                for (ResolvedAppearanceLayer layer : appearance.layers()) {
+                    if (!layer.isAccessory() || !"claws".equals(layer.partKey())) {
+                        continue;
+                    }
+                    ResourceLocation texture = ResourceLocation.tryParse(layer.textureKey());
+                    if (texture != null) {
+                        draw(poseStack, buffer, packedLight, texture, this.model.claws,
+                                tint(layer.tintArgb(), alpha), layer.emissive(), layer.translucent());
+                    }
+                }
             }
         } finally {
             poseStack.popPose();
         }
+    }
+
+    private boolean shouldSkip(String partKey, boolean speciesModel, boolean lumenWeaver, MutantVariant variant) {
+        if (speciesModel && ("crystal".equals(partKey) || "armor".equals(partKey) || "spikes".equals(partKey)
+                || "feathers".equals(partKey))) {
+            return true;
+        }
+        if ("thorn".equals(partKey) && variant == MutantVariant.THORN_COW) {
+            return true;
+        }
+        if ("frost".equals(partKey) && variant == MutantVariant.FROST_CRYSTAL_SHEEP) {
+            return true;
+        }
+        if ("luminous".equals(partKey) && variant == MutantVariant.LUMINOUS_CHICKEN) {
+            return true;
+        }
+        return lumenWeaver && ("silk".equals(partKey) || "fangs".equals(partKey) || "venomDrops".equals(partKey));
+    }
+
+    private ModelPart partFor(String partKey) {
+        return switch (partKey) {
+            case "crystal" -> this.model.crystal;
+            case "armor" -> this.model.armor;
+            case "spikes" -> this.model.spikes;
+            case "feathers" -> this.model.feathers;
+            case "hide" -> this.model.hide;
+            case "thorn" -> this.model.thorn;
+            case "frost" -> this.model.frost;
+            case "luminous" -> this.model.luminous;
+            case "biolum" -> this.model.biolum;
+            case "glow" -> this.model.glow;
+            case "fins" -> this.model.fins;
+            case "silk" -> this.model.silk;
+            case "tail" -> this.model.tail;
+            case "fangs" -> this.model.fangs;
+            case "venomDrops" -> this.model.venomDrops;
+            case "claws" -> this.model.claws;
+            default -> null;
+        };
     }
 
     private static void draw(PoseStack poseStack, MultiBufferSource buffer, int light,
@@ -190,8 +169,8 @@ public class GeneAccessoryLayer<T extends LivingEntity, M extends EntityModel<T>
         part.render(poseStack, consumer, light, OverlayTexture.NO_OVERLAY, color);
     }
 
-    private static int tint(int rgb, int alpha) {
-        return ((Math.max(0, Math.min(255, alpha)) & 0xFF) << 24) | (rgb & 0xFFFFFF);
+    private static int tint(int argb, int alpha) {
+        return ((Math.max(0, Math.min(255, alpha)) & 0xFF) << 24) | (argb & 0xFFFFFF);
     }
 
     private static float clamp(float value, float min, float max) {

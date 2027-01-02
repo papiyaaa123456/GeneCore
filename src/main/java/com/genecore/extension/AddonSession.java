@@ -2,6 +2,7 @@ package com.genecore.extension;
 
 import com.genecore.api.AddonContext;
 import com.genecore.api.AddonDescriptor;
+import com.genecore.api.AbilityOverrideBus;
 import com.genecore.api.BehaviorSpec;
 import com.genecore.api.ConfigQuery;
 import com.genecore.api.ConfigSchemaSpec;
@@ -63,7 +64,75 @@ implements AddonContext {
     final List<StagedTexture> textureOverrides = new ArrayList<StagedTexture>();
     final List<StagedDescription> descriptionOverrides = new ArrayList<StagedDescription>();
     final List<StagedMechanic> mechanicOverrides = new ArrayList<StagedMechanic>();
+    final Map<String, com.genecore.foundation.phenotype.EffectTypeSpec> effectTypes = new LinkedHashMap<>();
+    final Map<String, com.genecore.foundation.phenotype.EffectExecutor> effectExecutors = new LinkedHashMap<>();
+    final Map<String, com.genecore.foundation.phenotype.EffectCombiner> effectCombiners = new LinkedHashMap<>();
+    final Map<String, com.genecore.foundation.phenotype.AbilitySpec> abilities = new LinkedHashMap<>();
+    final Map<String, com.genecore.foundation.ability.AbilityExecutor> abilityExecutors = new LinkedHashMap<>();
+    final List<StagedAbilityBinding> abilityBindings = new ArrayList<>();
+    final Map<String, com.genecore.foundation.ability.SpeciesAbilityAdapterSpec> abilityAdapters = new LinkedHashMap<>();
+    final Map<String, com.genecore.foundation.phenotype.AppearanceTraitSpec> appearanceTraits = new LinkedHashMap<>();
+    final Map<String, com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec> appearanceAdapters = new LinkedHashMap<>();
+    final Map<String, Set<String>> appearanceCapabilityExtras = new LinkedHashMap<>();
+    final Map<String, StagedContributor> phenotypeContributors = new LinkedHashMap<>();
+    record StagedContributor(int priority, com.genecore.foundation.phenotype.PhenotypeContributor contributor) {
+    }
     private final ExtensionOverrides overrides = new SessionOverrides();
+    private final AbilityOverrideBus abilityOverrides = new SessionAbilityOverrides();
+
+    private final class SessionAbilityOverrides implements AbilityOverrideBus {
+        private String resolveAbilityId(String abilityId) {
+            String trimmed = abilityId == null ? "" : abilityId.trim().toLowerCase(java.util.Locale.ROOT);
+            String normalized = com.genecore.foundation.ability.AbilityExecutionRegistry
+                    .normalizeAbilityId(trimmed);
+            if (com.genecore.foundation.phenotype.AbilityRegistry.get(normalized) != null) {
+                return normalized;
+            }
+            return trimmed.indexOf(':') >= 0 ? normalized
+                    : com.genecore.foundation.ability.AbilityExecutionRegistry
+                            .normalizeAbilityId(AddonSession.this.namespaced(trimmed));
+        }
+
+        @Override
+        public String owner() {
+            return AddonSession.this.descriptor.id();
+        }
+
+        @Override
+        public void replace(String abilityId, String executorId, int priority,
+                com.genecore.foundation.ability.AbilityExecutor executor) {
+            if (!AddonSession.this.checkOpen("ability executor replacement")) {
+                return;
+            }
+            if (abilityId == null || abilityId.isBlank() || executor == null) {
+                AddonSession.this.reject("INVALID_ABILITY_BINDING",
+                        "ability id and executor are required for replacement");
+                return;
+            }
+            String normalizedAbility = this.resolveAbilityId(abilityId);
+            String normalizedExecutor = executorId == null || executorId.isBlank()
+                    ? "ability_" + normalizedAbility.replace(':', '_') + "_override"
+                    : AddonSession.this.namespaced(executorId);
+            AddonSession.this.abilityBindings.add(new StagedAbilityBinding(normalizedAbility,
+                    com.genecore.foundation.ability.AbilityExecutionRegistry.BindingKind.REPLACE,
+                    priority, normalizedExecutor, executor, ""));
+        }
+
+        @Override
+        public void cancel(String abilityId, int priority, String reason) {
+            if (!AddonSession.this.checkOpen("ability executor cancellation")) {
+                return;
+            }
+            if (abilityId == null || abilityId.isBlank()) {
+                AddonSession.this.reject("INVALID_ABILITY_BINDING", "ability id is required for cancellation");
+                return;
+            }
+            String normalizedAbility = this.resolveAbilityId(abilityId);
+            AddonSession.this.abilityBindings.add(new StagedAbilityBinding(normalizedAbility,
+                    com.genecore.foundation.ability.AbilityExecutionRegistry.BindingKind.CANCEL,
+                    priority, "", null, reason == null || reason.isBlank() ? "ABILITY_CANCELLED" : reason));
+        }
+    }
 
     record StagedTexture(TextureTarget target, String targetKey, String replacementKey, int priority) {
     }
@@ -73,6 +142,10 @@ implements AddonContext {
 
     record StagedMechanic(MechanicPoint point, String hookId, int priority, boolean replacesDefault,
             MechanicHook hook) {
+    }
+
+    record StagedAbilityBinding(String abilityId, com.genecore.foundation.ability.AbilityExecutionRegistry.BindingKind kind,
+            int priority, String executorId, com.genecore.foundation.ability.AbilityExecutor executor, String reason) {
     }
 
     AddonSession(ExtensionPlatform platform, AddonDescriptor descriptor) {
@@ -179,6 +252,241 @@ implements AddonContext {
             }
             AddonSession.this.mechanicOverrides.add(new StagedMechanic(point, hookId.trim(), priority,
                     replacesDefault, hook));
+        }
+    }
+
+    private String namespaced(String id) {
+        String trimmed = id == null ? "" : id.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        return trimmed.indexOf(':') >= 0 ? trimmed : this.descriptor.id() + ":" + trimmed;
+    }
+
+    @Override
+    public boolean registerEffectType(com.genecore.foundation.phenotype.EffectTypeSpec spec) {
+        if (spec == null) {
+            return false;
+        }
+        String id = this.namespaced(spec.id());
+        if (id.isEmpty() || !this.uniqueId(id, this.effectTypes, "effect type")) {
+            return false;
+        }
+        String executorId = this.namespaced(spec.executorId());
+        String combinerId = this.namespaced(spec.combinerId());
+        if (!executorId.isEmpty() && !ExtensionPlatform.isNamespacedId(executorId)) {
+            return this.reject("INVALID_EFFECT_EXECUTOR_ID", "effect executor id must be namespace:path: " + executorId);
+        }
+        if (!combinerId.isEmpty() && !ExtensionPlatform.isNamespacedId(combinerId)) {
+            return this.reject("INVALID_EFFECT_COMBINER_ID", "effect combiner id must be namespace:path: " + combinerId);
+        }
+        this.effectTypes.put(id, new com.genecore.foundation.phenotype.EffectTypeSpec(id, spec.allowedRules(),
+                spec.defaultRule(), executorId, combinerId));
+        return true;
+    }
+
+    @Override
+    public boolean registerEffectExecutor(String executorId, com.genecore.foundation.phenotype.EffectExecutor executor) {
+        if (executor == null) {
+            return false;
+        }
+        String id = this.namespaced(executorId);
+        if (id.isEmpty() || !this.uniqueId(id, this.effectExecutors, "effect executor")) {
+            return false;
+        }
+        this.effectExecutors.put(id, executor);
+        return true;
+    }
+
+    @Override
+    public boolean registerEffectCombiner(String combinerId, com.genecore.foundation.phenotype.EffectCombiner combiner) {
+        if (combiner == null) {
+            return false;
+        }
+        String id = this.namespaced(combinerId);
+        if (id.isEmpty() || !this.uniqueId(id, this.effectCombiners, "effect combiner")) {
+            return false;
+        }
+        this.effectCombiners.put(id, combiner);
+        return true;
+    }
+
+    @Override
+    public boolean registerAbility(com.genecore.foundation.phenotype.AbilitySpec spec) {
+        if (spec == null) {
+            return false;
+        }
+        String id = this.namespaced(spec.id());
+        if (id.isEmpty() || !this.uniqueId(id, this.abilities, "ability")) {
+            return false;
+        }
+        String executorId = this.namespaced(spec.executorId());
+        String oldPrefix = "ability.genecore." + spec.id();
+        String displayKey = spec.displayKey().equals(oldPrefix) ? "ability." + id.replace(':', '.') : spec.displayKey();
+        String descKey = spec.descriptionKey().equals(oldPrefix + ".desc")
+                ? displayKey + ".desc" : spec.descriptionKey();
+        this.abilities.put(id, new com.genecore.foundation.phenotype.AbilitySpec(id, displayKey, descKey,
+                spec.executable(), executorId, spec.trigger(), spec.cooldownTicks(), spec.priority(),
+                spec.eventIds(), spec.parameters()));
+        return true;
+    }
+
+    @Override
+    public boolean registerAbilityExecutor(String executorId,
+            com.genecore.foundation.ability.AbilityExecutor executor) {
+        if (executor == null) {
+            return false;
+        }
+        String id = this.namespaced(executorId);
+        if (id.isEmpty() || !this.uniqueId(id, this.abilityExecutors, "ability executor")) {
+            return false;
+        }
+        this.abilityExecutors.put(id, executor);
+        return true;
+    }
+
+    @Override
+    public AbilityOverrideBus abilityExecutors() {
+        return this.abilityOverrides;
+    }
+
+    @Override
+    public boolean registerSpeciesAbilityAdapter(
+            com.genecore.foundation.ability.SpeciesAbilityAdapterSpec spec) {
+        if (spec == null || !this.checkOpen("species ability adapter")) {
+            return false;
+        }
+        String entityTypeId = spec.entityTypeId();
+        if (!ExtensionPlatform.isNamespacedId(entityTypeId)) {
+            return this.reject("INVALID_SPECIES_ABILITY_ADAPTER",
+                    "species ability adapter entity type must be namespace:path: " + entityTypeId);
+        }
+        if (this.abilityAdapters.containsKey(entityTypeId)) {
+            return this.reject("DUPLICATE_ID",
+                    "species ability adapter already registered in this addon: " + entityTypeId);
+        }
+        this.abilityAdapters.put(entityTypeId, spec);
+        return true;
+    }
+
+    @Override
+    public boolean registerAppearanceTrait(com.genecore.foundation.phenotype.AppearanceTraitSpec spec) {
+        if (spec == null) {
+            return false;
+        }
+        String id = this.namespaced(spec.id());
+        if (id.isEmpty() || !this.uniqueId(id, this.appearanceTraits, "appearance trait")) {
+            return false;
+        }
+        String oldDesc = "trait.genecore." + spec.id();
+        String desc = spec.descriptionKey().equals(oldDesc)
+                ? "trait." + id.replace(':', '.') : spec.descriptionKey();
+        java.util.Set<String> normalizedExcludes = new java.util.LinkedHashSet<>();
+        for (String exclude : spec.excludes()) {
+            if (exclude != null && !exclude.isBlank()) {
+                normalizedExcludes.add(this.namespaced(exclude));
+            }
+        }
+        this.appearanceTraits.put(id, new com.genecore.foundation.phenotype.AppearanceTraitSpec(id, spec.priority(),
+                spec.paletteOrder(), spec.capabilities(), normalizedExcludes, spec.layers(), spec.flags(),
+                spec.primaryColor(), spec.accentColor(), spec.glowColor(), spec.auraColor(), spec.auraEmissive(),
+                spec.scaleRule(), desc));
+        return true;
+    }
+
+    @Override
+    public boolean registerSpeciesAppearanceAdapter(
+            com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec spec) {
+        if (spec == null || !this.checkOpen("species appearance adapter")) {
+            return false;
+        }
+        String entityTypeId = spec.entityTypeId();
+        if (!ExtensionPlatform.isNamespacedId(entityTypeId)
+                || com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec.FALLBACK_ID.equals(entityTypeId)) {
+            return this.reject("INVALID_SPECIES_ADAPTER", "species adapter entity type must be namespace:path and not fallback: " + entityTypeId);
+        }
+        if (this.appearanceAdapters.containsKey(entityTypeId)) {
+            return this.reject("DUPLICATE_ID", "species appearance adapter already registered in this addon: " + entityTypeId);
+        }
+        this.appearanceAdapters.put(entityTypeId, spec);
+        return true;
+    }
+
+    @Override
+    public boolean extendSpeciesAppearanceCapabilities(String entityTypeId, Set<String> extraCapabilities) {
+        if (!this.checkOpen("species appearance capability extension")) {
+            return false;
+        }
+        String id = entityTypeId == null ? "" : entityTypeId.trim();
+        if (!ExtensionPlatform.isNamespacedId(id) || extraCapabilities == null || extraCapabilities.isEmpty()) {
+            return this.reject("INVALID_SPECIES_ADAPTER", "capability extension requires a namespaced entity type and capabilities");
+        }
+        this.appearanceCapabilityExtras.computeIfAbsent(id, ignored -> new LinkedHashSet<>()).addAll(extraCapabilities);
+        return true;
+    }
+
+    /** Commit phase 1: custom executors and combiners must exist before effect type definitions. */
+    void commitPhenotypeExecutorsAndCombiners() {
+        for (Map.Entry<String, com.genecore.foundation.ability.AbilityExecutor> entry : this.abilityExecutors.entrySet()) {
+            com.genecore.foundation.ability.AbilityExecutionRegistry.registerExtensionExecutor(
+                    this.descriptor.id(), entry.getKey(), entry.getValue());
+        }
+        for (StagedAbilityBinding binding : this.abilityBindings) {
+            com.genecore.foundation.ability.AbilityExecutionRegistry.registerExtensionBinding(
+                    this.descriptor.id(), binding.abilityId(), binding.kind(), binding.priority(),
+                    binding.executorId(), binding.executor(), binding.reason());
+        }
+        for (Map.Entry<String, com.genecore.foundation.phenotype.EffectExecutor> entry : this.effectExecutors.entrySet()) {
+            com.genecore.foundation.phenotype.EffectExecutorRegistry.registerExtension(
+                    this.descriptor.id(), entry.getKey(), entry.getValue());
+        }
+        for (Map.Entry<String, com.genecore.foundation.phenotype.EffectCombiner> entry : this.effectCombiners.entrySet()) {
+            com.genecore.foundation.phenotype.EffectCombinerRegistry.registerExtension(
+                    this.descriptor.id(), entry.getKey(), entry.getValue());
+        }
+    }
+
+    @Override
+    public boolean registerPhenotypeContributor(String id, int priority,
+            com.genecore.foundation.phenotype.PhenotypeContributor contributor) {
+        if (contributor == null) {
+            return false;
+        }
+        String normalized = this.namespaced(id);
+        if (normalized.isEmpty() || !this.checkOpen("phenotype contributor")) {
+            return false;
+        }
+        if (!this.uniqueId(normalized, this.phenotypeContributors, "phenotype contributor")) {
+            return false;
+        }
+        this.phenotypeContributors.put(normalized, new StagedContributor(priority, contributor));
+        return true;
+    }
+
+    /** Commit phase 2: registries are still mutable until {@code PhenotypeRegistries.freeze()}. */
+    void commitPhenotypeDefinitions() {
+        for (Map.Entry<String, StagedContributor> entry : this.phenotypeContributors.entrySet()) {
+            com.genecore.foundation.phenotype.PhenotypeContributors.registerExtension(entry.getKey(),
+                    entry.getValue().priority(), entry.getValue().contributor());
+        }
+        for (com.genecore.foundation.phenotype.EffectTypeSpec spec : this.effectTypes.values()) {
+            com.genecore.foundation.phenotype.EffectTypeRegistry.registerExtension(this.descriptor.id(), spec);
+        }
+        for (com.genecore.foundation.phenotype.AbilitySpec spec : this.abilities.values()) {
+            com.genecore.foundation.phenotype.AbilityRegistry.registerExtension(this.descriptor.id(), spec);
+        }
+        for (com.genecore.foundation.ability.SpeciesAbilityAdapterSpec spec : this.abilityAdapters.values()) {
+            com.genecore.foundation.ability.SpeciesAbilityAdapterRegistry.registerExtension(this.descriptor.id(), spec);
+        }
+        for (com.genecore.foundation.phenotype.AppearanceTraitSpec spec : this.appearanceTraits.values()) {
+            com.genecore.foundation.phenotype.AppearanceTraitRegistry.registerExtension(this.descriptor.id(), spec);
+        }
+        for (com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec spec : this.appearanceAdapters.values()) {
+            com.genecore.foundation.phenotype.AppearanceAdapterRegistry.registerExtension(this.descriptor.id(), spec);
+        }
+        for (Map.Entry<String, Set<String>> entry : this.appearanceCapabilityExtras.entrySet()) {
+            com.genecore.foundation.phenotype.AppearanceAdapterRegistry.extendCapabilities(
+                    this.descriptor.id(), entry.getKey(), entry.getValue());
         }
     }
 

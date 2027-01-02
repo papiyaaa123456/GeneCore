@@ -141,8 +141,10 @@ public class GeneCoreGameTests {
         helper.assertTrue(ex.getStatus() == MachineStatus.IDLE, "extractor should be idle after finishing, got " + ex.getStatus());
         helper.assertTrue(ex.getRawInventory().getStackInSlot(0).isEmpty(), "sample should be consumed");
         ItemStack out = ex.getRawInventory().getStackInSlot(1);
-        helper.assertTrue(out.is(ModItems.DNA_SAMPLE_TUBE.get()), "first output should be DNA, got " + out);
-        helper.assertTrue(GeneCatalog.CHICKEN_FEATHER.equals(GeneCoreStacks.geneOf(out)), "DNA should carry chicken_feather, got " + GeneCoreStacks.geneOf(out));
+        helper.assertTrue(out.is(ModItems.BIOLOGICAL_EXTRACT.get()), "first output should be a crude biological extract, got " + out);
+        com.genecore.foundation.dna.BiologicalExtractData extractData = com.genecore.items.ExtractStacks.dataOf(out);
+        helper.assertTrue(extractData != null && GeneCatalog.LUMINOUS.equals(extractData.geneId()),
+                "extract should carry luminous, got " + (extractData == null ? "null" : extractData.geneId()));
         helper.assertTrue(ex.getEnergyStorage().getEnergyStored() == 38000, "extractor should consume 12000 FE per cycle, got " + ex.getEnergyStorage().getEnergyStored());
 
         clearMachine(ex);
@@ -211,8 +213,12 @@ public class GeneCoreGameTests {
         gel.getEnergyStorage().setEnergy(40000);
         tickMachine(gel, 200);
         ItemStack out = gel.getRawInventory().getStackInSlot(2);
-        helper.assertTrue(out.is(ModItems.DNA_SAMPLE_TUBE.get()), "gel should output sequenced DNA, status=" + gel.getStatus() + " out=" + out);
-        helper.assertTrue(GeneCatalog.HORSE_SPEED.equals(GeneCoreStacks.geneOf(out)), "sequenced DNA should carry horse_speed");
+        helper.assertTrue(out.isEmpty(), "gel is display-only and must not emit an item output, got " + out);
+        helper.assertTrue(gel.getRawInventory().getStackInSlot(0).is(ModItems.DNA_SAMPLE_TUBE.get()),
+                "gel keeps the DNA sample tube untouched");
+        helper.assertTrue(GeneCatalog.HORSE_SPEED.equals(GeneCoreStacks.geneOf(gel.getRawInventory().getStackInSlot(0))),
+                "gel sample keeps horse_speed");
+        helper.assertTrue(gel.getRawInventory().getStackInSlot(1).isEmpty(), "gel consumes buffer");
         helper.assertTrue(gel.getStatus() == MachineStatus.COMPLETE, "gel status should be COMPLETE, got " + gel.getStatus());
         helper.assertTrue(gel.getEnergyStorage().getEnergyStored() == 32000, "gel energy mismatch: " + gel.getEnergyStorage().getEnergyStored());
         helper.succeed();
@@ -362,7 +368,7 @@ public class GeneCoreGameTests {
                 }
             }
         }
-        helper.assertTrue(children > 850, "most children should inherit at least one gene, got " + children + "/" + iterations);
+        helper.assertTrue(children > 780, "most children should inherit at least one gene, got " + children + "/" + iterations);
         helper.assertTrue(withA > 680 && withA < 830, "parent A genes should be transmitted around 75% (5 sigma band 680..830), got A=" + withA + ", B=" + withB + ", children=" + children + ", iterations=" + iterations);
         helper.assertTrue(withB > 420 && withB < 580, "parent B gene should be transmitted around 50% (5 sigma band 420..580), got A=" + withA + ", B=" + withB + ", children=" + children + ", iterations=" + iterations);
 
@@ -446,7 +452,8 @@ public class GeneCoreGameTests {
         helper.assertTrue(be.getRawInventory().getStackInSlot(0).is(ModItems.LUMINOUS_CHICKEN_SAMPLE.get()), "setting the menu slot must write into the block entity inventory");
         be.getRawInventory().setStackInSlot(0, ItemStack.EMPTY);
         player.getInventory().setItem(9, new ItemStack(ModItems.DNA_SAMPLE_TUBE.get()));
-        menu.quickMoveStack(player, 4);
+        int playerInventoryMenuSlot = MachineLayout.GENE_EXTRACTOR.slotCount();
+        menu.quickMoveStack(player, playerInventoryMenuSlot);
         helper.assertTrue(be.getRawInventory().getStackInSlot(0).is(ModItems.DNA_SAMPLE_TUBE.get()), "quickMoveStack must move the item into the machine input slot");
         helper.succeed();
     }

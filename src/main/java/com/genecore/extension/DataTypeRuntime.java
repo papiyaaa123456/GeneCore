@@ -51,6 +51,40 @@ implements DataService {
         this.importErrors.clear();
     }
 
+    /** Package-private snapshot used by {@link ExtensionPlatform} to roll back a failed commit batch. */
+    static final class Snapshot {
+        final Map<String, Entry> types;
+        final Map<String, Map<String, Object>> values;
+        final List<String> importErrors;
+
+        Snapshot(Map<String, Entry> types, Map<String, Map<String, Object>> values, List<String> importErrors) {
+            this.types = new LinkedHashMap<>(types);
+            this.values = new LinkedHashMap<>();
+            for (Map.Entry<String, Map<String, Object>> entry : values.entrySet()) {
+                this.values.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
+            }
+            this.importErrors = new ArrayList<>(importErrors);
+        }
+    }
+
+    Snapshot snapshotState() {
+        return new Snapshot(this.types, this.values, this.importErrors);
+    }
+
+    void restoreState(Snapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        this.types.clear();
+        this.types.putAll(snapshot.types);
+        this.values.clear();
+        for (Map.Entry<String, Map<String, Object>> entry : snapshot.values.entrySet()) {
+            this.values.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
+        }
+        this.importErrors.clear();
+        this.importErrors.addAll(snapshot.importErrors);
+    }
+
     private ExtensionDataType<?> lookup(String typeId) {
         Entry entry = this.types.get(typeId);
         return entry == null ? null : entry.type;

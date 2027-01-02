@@ -2,25 +2,34 @@ package com.genecore.compat;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.genecore.foundation.animal.AnimalData;
+import com.genecore.foundation.animal.GrowthStageId;
 import com.genecore.foundation.biology.ProteinDefinition;
 import com.genecore.foundation.biology.ProteinRegistry;
 import com.genecore.foundation.biology.ProteinSynthesis;
 import com.genecore.foundation.biology.RnaData;
 import com.genecore.foundation.biology.RnaType;
 import com.genecore.foundation.biology.RnaTypeRegistry;
+import com.genecore.foundation.breeding.BreedingRules;
+import com.genecore.foundation.core.ProductionCapability;
 import com.genecore.foundation.dna.BiologicalExtractData;
+import com.genecore.foundation.gene.Genome;
 import com.genecore.genecore.EmbryoIncubationLogic;
 import com.genecore.genecore.Gene;
 import com.genecore.genecore.GeneCatalog;
+import com.genecore.items.AnimalFeeds;
 import com.genecore.items.DnaStacks;
 import com.genecore.items.ExtractStacks;
 import com.genecore.items.GeneCoreStacks;
 import com.genecore.items.ProteinStacks;
 import com.genecore.items.SampleTubeStacks;
+import com.genecore.items.Stage20Stacks;
+import com.genecore.machine.BioProductionChamberBlockEntity;
 import com.genecore.machine.PcrCyclerBlockEntity;
 import com.genecore.recipe.ElectrophoresisRecipe;
 import com.genecore.recipe.EmbryoCultureRecipe;
@@ -31,7 +40,10 @@ import com.genecore.recipe.PcrRecipe;
 import com.genecore.recipe.ReverseTranscriptionRecipe;
 import com.genecore.registry.ModItems;
 
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 
 /**
  * Builds concrete, data-component-tagged recipe-viewer entries for every GeneCore machine that
@@ -76,6 +88,16 @@ public final class RecipeSpectrum {
 
     public record ProteinEntry(ItemStack rna, ItemStack protein, String proteinId, String geneId,
             int energy, int ticks) {
+    }
+
+    /** Bio-production chamber entry: a photosynthesis-gene creature turns water into biomass. */
+    public record BioProductionEntry(ItemStack creature, ItemStack water, ItemStack output,
+            int waterUnitsPerCycle, int cycleTicks, int energyPerCycle) {
+    }
+
+    /** Mating chamber entry: two adult individuals of one species produce one juvenile offspring. */
+    public record MatingEntry(String species, ItemStack parentA, ItemStack parentB, ItemStack food,
+            ItemStack offspring, int cycleTicks, int foodPerCycle) {
     }
 
     /** One scanner entry per distinct crude extract: extract -> concrete single-gene DNA. */
@@ -258,6 +280,74 @@ public final class RecipeSpectrum {
                     profile.energy(), profile.ticks()));
         }
         return entries;
+    }
+
+    /**
+     * Bio-production chamber entries. Photosynthesis expresses a biomass production line:
+     * water is consumed once per cycle, food is not required, and the product is bio mass.
+     */
+    public static List<BioProductionEntry> bioProduction() {
+        int outputCount = 2;
+        int cycleTicks = 400;
+        Gene photosynthesis = GeneCatalog.get(GeneCatalog.PHOTOSYNTHESIS);
+        if (photosynthesis != null) {
+            for (ProductionCapability capability : photosynthesis.productionCapabilities()) {
+                if ("genecore:bio_mass".equals(capability.outputItemId())) {
+                    outputCount = Math.max(1, capability.outputCount());
+                    cycleTicks = Math.max(1, capability.cycleTicks());
+                    break;
+                }
+            }
+        }
+        AnimalData example = AnimalData.of("jei_photosynthesis", GeneCatalog.SPECIES_COW,
+                Stage20Stacks.genomeFromGenes(List.of(GeneCatalog.PHOTOSYNTHESIS)));
+        ItemStack creature = Stage20Stacks.bioContainer(example);
+        if (creature.isEmpty()) {
+            return List.of();
+        }
+        return List.of(new BioProductionEntry(creature, new ItemStack(Items.WATER_BUCKET),
+                new ItemStack(ModItems.BIO_MASS.get(), outputCount), 1, cycleTicks,
+                BioProductionChamberBlockEntity.ENERGY_PER_CYCLE));
+    }
+
+    /**
+     * Mating chamber entries, one per supported species. Only same-species pairs can breed; the two
+     * parents may carry different genes and the juvenile offspring inherits from both.
+     */
+    public static List<MatingEntry> mating() {
+        List<MatingEntry> entries = new ArrayList<>();
+        for (String species : supportedSpecies()) {
+            String first = representativeGene(species);
+            String second = secondRepresentativeGene(species, first);
+            Genome genomeA = first.isEmpty() ? Genome.empty() : Stage20Stacks.genomeFromGenes(List.of(first));
+            Genome genomeB = second.isEmpty() ? Genome.empty() : Stage20Stacks.genomeFromGenes(List.of(second));
+            String path = species.replace(':', '_');
+            AnimalData parentA = AnimalData.of("jei_mating_a_" + path, species, genomeA);
+            AnimalData parentB = AnimalData.of("jei_mating_b_" + path, species, genomeB);
+            AnimalData offspring = AnimalData.of("jei_mating_child_" + path, species, Genome.empty(),
+                    GrowthStageId.JUVENILE, GrowthStageId.expressionFactor(GrowthStageId.JUVENILE), 1);
+            ItemStack food = representativeFood(species);
+            entries.add(new MatingEntry(species, Stage20Stacks.bioContainer(parentA),
+                    Stage20Stacks.bioContainer(parentB), food, Stage20Stacks.bioContainer(offspring),
+                    BreedingRules.CHAMBER_CYCLE_TICKS, BreedingRules.FOOD_PER_CYCLE));
+        }
+        return entries;
+    }
+
+    private static String secondRepresentativeGene(String species, String first) {
+        for (Gene gene : GeneCatalog.naturalGenesOf(species)) {
+            if (gene != null && !gene.id().equals(first) && GeneCatalog.exists(gene.id())) {
+                return gene.id();
+            }
+        }
+        return "";
+    }
+
+    private static ItemStack representativeFood(String species) {
+        Item food = AnimalFeeds.foodsFor(species).stream()
+                .min(Comparator.comparing(item -> BuiltInRegistries.ITEM.getKey(item).toString()))
+                .orElse(ModItems.GENERAL_FEED.get());
+        return new ItemStack(food);
     }
 
     public static List<String> supportedSpecies() {

@@ -39,6 +39,8 @@ import com.genecore.foundation.core.ProductionCapability;
 import com.genecore.foundation.gene.GeneDefinition;
 import com.genecore.foundation.gene.GeneMetadata;
 import com.genecore.foundation.gene.GeneRegistry;
+import com.genecore.foundation.phenotype.PhenotypeRegistries;
+import com.genecore.foundation.phenotype.PhenotypeResolver;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -241,89 +243,123 @@ public final class ExtensionPlatform {
                 changed = true;
             }
         }
+        LinkedHashMap<String, AddonSession> candidate = new LinkedHashMap<String, AddonSession>(linkedHashMap);
+        // Snapshot every global registry touched by a commit so a failing addon can never leave
+        // partially written genes, contributions, content, configs, phenotype registries or
+        // mechanic/texture overrides behind.
+        GeneRegistry.Snapshot geneBaseline = GeneRegistry.snapshotState();
+        ExtensionRegistries.Snapshot registriesBaseline = this.registries.snapshotState();
+        DataTypeRuntime.Snapshot dataBaseline = this.dataRuntime.snapshotState();
+        ConfigRegistry.Snapshot configBaseline = this.configRegistry.snapshotState();
+        OverrideRegistry.Snapshot overrideBaseline = OverrideRegistry.snapshotState();
+        PhenotypeRegistries.Snapshot phenotypeBaseline = PhenotypeRegistries.snapshotState();
+        boolean committed = false;
+        int commitRounds = 0;
+        try {
+            while (!committed && commitRounds++ < 64) {
+                ArrayList<String> roundFailed = new ArrayList<String>();
+                for (AddonSession session : new ArrayList<AddonSession>(candidate.values())) {
+                    this.commitSessionGenes(session, roundFailed);
+                }
+                for (AddonSession session : new ArrayList<AddonSession>(candidate.values())) {
+                    if (roundFailed.contains(session.namespace())) continue;
+                    this.commitSessionContributions(session, roundFailed);
+                }
+                for (AddonSession session : new ArrayList<AddonSession>(candidate.values())) {
+                    if (roundFailed.contains(session.namespace())) continue;
+                    this.commitSessionContent(session, roundFailed);
+                }
+                for (AddonSession session : new ArrayList<AddonSession>(candidate.values())) {
+                    if (roundFailed.contains(session.namespace())) continue;
+                    try {
+                        session.commitPhenotypeExecutorsAndCombiners();
+                    }
+                    catch (Throwable throwable) {
+                        this.diagnostics.error("PHENOTYPE_EXECUTOR_COMMIT_EXCEPTION", session.namespace(), throwable.toString());
+                        markCommitFailed(roundFailed, session.namespace());
+                    }
+                }
+                for (AddonSession session : new ArrayList<AddonSession>(candidate.values())) {
+                    if (roundFailed.contains(session.namespace())) continue;
+                    try {
+                        session.commitPhenotypeDefinitions();
+                    }
+                    catch (Throwable throwable) {
+                        this.diagnostics.error("PHENOTYPE_COMMIT_EXCEPTION", session.namespace(), throwable.toString());
+                        markCommitFailed(roundFailed, session.namespace());
+                    }
+                }
+                // Overrides commit in the same transaction as every other registry so a failure here
+                // is rolled back together with genes, content and phenotype definitions.
+                int overrideOrder = 0;
+                for (String id : resolution.order()) {
+                    AddonSession session = candidate.get(id);
+                    if (session == null || roundFailed.contains(id)) continue;
+                    try {
+                        session.commitOverrides(overrideOrder);
+                        overrideOrder++;
+                    }
+                    catch (Throwable throwable) {
+                        this.diagnostics.error("OVERRIDE_COMMIT_EXCEPTION", session.namespace(), throwable.toString());
+                        markCommitFailed(roundFailed, session.namespace());
+                    }
+                }
+                if (roundFailed.isEmpty()) {
+                    committed = true;
+                    break;
+                }
+                // Full rollback to the pre-commit baseline, reject only the failing session(s), then
+                // retry the remaining addons from a clean state so earlier commits never leak.
+                this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
+                        overrideBaseline, phenotypeBaseline);
+                for (String failedId : roundFailed) {
+                    rejected.add(failedId);
+                    candidate.remove(failedId);
+                    this.sessions.remove(failedId);
+                }
+            }
+        }
+        catch (Throwable throwable) {
+            this.diagnostics.error("COMMIT_ABORTED", "platform", throwable.getClass().getSimpleName() + ": " + throwable.getMessage());
+            committed = false;
+            try {
+                this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
+                        overrideBaseline, phenotypeBaseline);
+            }
+            catch (Throwable rollbackError) {
+                this.diagnostics.error("ROLLBACK_FAILED", "platform", rollbackError.getClass().getSimpleName() + ": " + rollbackError.getMessage());
+            }
+            for (String remaining : new ArrayList<String>(candidate.keySet())) {
+                rejected.add(remaining);
+                this.sessions.remove(remaining);
+            }
+            candidate.clear();
+        }
+        if (!committed) {
+            try {
+                this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
+                        overrideBaseline, phenotypeBaseline);
+            }
+            catch (Throwable rollbackError) {
+                this.diagnostics.error("ROLLBACK_FAILED", "platform", rollbackError.getClass().getSimpleName() + ": " + rollbackError.getMessage());
+            }
+            for (String remaining : new ArrayList<String>(candidate.keySet())) {
+                rejected.add(remaining);
+                this.sessions.remove(remaining);
+            }
+            candidate.clear();
+        }
+        linkedHashMap = candidate;
+        this.sessions.keySet().removeIf(id -> !candidate.containsKey(id));
         ArrayList<AddonSession> loaded = new ArrayList<AddonSession>(linkedHashMap.values());
-        ArrayList<String> commitFailed = new ArrayList<String>();
-        for (AddonSession session : loaded) {
-            try {
-                session.geneCategories.values().forEach(v -> this.registries.putGeneCategory((GeneCategorySpec)v, session.origin(), null));
-                for (Map.Entry<String, GeneSpec> entry : session.genes.entrySet()) {
-                    GeneDefinition definition = ExtensionPlatform.toGeneDefinition(entry.getValue());
-                    if (!GeneRegistry.registerExternal(definition)) {
-                        this.diagnostics.error("GENE_CONFLICT", session.namespace(), "gene id conflicts with an existing definition: " + (String)entry.getKey());
-                        commitFailed.add(session.namespace());
-                    }
-                    this.registries.putGene((GeneSpec)entry.getValue(), session.origin(), null);
-                }
-            }
-            catch (RuntimeException runtimeException) {
-                this.diagnostics.error("GENE_COMMIT_EXCEPTION", session.namespace(), runtimeException.toString());
-                commitFailed.add(session.namespace());
-            }
-        }
-        for (AddonSession session : loaded) {
-            if (commitFailed.contains(session.namespace())) continue;
-            try {
-                ArrayList<GeneEffectContribution> arrayList = new ArrayList<GeneEffectContribution>(session.contributions.values());
-                arrayList.sort(Comparator.comparing(GeneEffectContribution::id));
-                for (GeneEffectContribution contribution : arrayList) {
-                    GeneEffect effect = GeneEffect.of(contribution.kind(), contribution.target(), contribution.amount(), contribution.note());
-                    if (!GeneRegistry.addEffectsAdditive(contribution.targetGeneId(), List.of(effect))) {
-                        this.diagnostics.error("GENE_EFFECT_TARGET_MISSING", session.namespace(), "contribution " + contribution.id() + " targets unknown gene " + contribution.targetGeneId());
-                        commitFailed.add(session.namespace());
-                    }
-                    this.registries.putContribution(contribution, session.origin(), null);
-                }
-            }
-            catch (RuntimeException runtimeException) {
-                this.diagnostics.error("EFFECT_COMMIT_EXCEPTION", session.namespace(), runtimeException.toString());
-                commitFailed.add(session.namespace());
-            }
-        }
-        for (AddonSession session : loaded) {
-            if (commitFailed.contains(session.namespace())) continue;
-            try {
-                session.species.values().forEach(v -> this.registries.putSpecies((SpeciesSpec)v, session.origin(), null));
-                session.organs.values().forEach(v -> this.registries.putOrgan((OrganSpec)v, session.origin(), null));
-                for (ExtensionDataType<?> dataType : session.dataTypes.values()) {
-                    if (!this.dataRuntime.register(dataType, session.origin(), null)) {
-                        this.diagnostics.error("DATA_TYPE_COMMIT_FAILED", session.namespace(), dataType.id());
-                        commitFailed.add(session.namespace());
-                    } else {
-                        this.registries.putDataType(dataType, session.origin(), null);
-                    }
-                }
-                session.behaviors.values().forEach(v -> this.registries.putBehavior((BehaviorSpec)v, session.origin(), null));
-                session.inheritanceRules.values().forEach(v -> this.registries.putInheritanceRule((InheritanceRuleSpec)v, session.origin(), null));
-                session.machines.values().forEach(v -> this.registries.putMachine((MachineSpec)v, session.origin(), null));
-                session.recipes.values().forEach(v -> this.registries.putRecipe((ProcessingRecipeSpec)v, session.origin(), null));
-                session.guideChapters.values().forEach(v -> this.registries.putGuideChapter((GuideChapterSpec)v, session.origin(), null));
-                session.worldgen.values().forEach(v -> this.registries.putWorldgen((WorldgenSpec)v, session.origin(), null));
-                session.scripts.values().forEach(v -> this.registries.putScript((ScriptExtensionSpec)v, session.origin(), null));
-                session.tags.forEach((tag, ids) -> this.registries.putTag((String)tag, (Set<String>)ids, session.origin(), null));
-                for (ConfigSchemaSpec schema : session.configSchemas.values()) {
-                    if (this.configRegistry.register(schema, session.origin(), true, null)) continue;
-                    Diagnostic validation = this.diagnostics.forSource(session.namespace()).stream().filter(Diagnostic::isError).reduce((a, b) -> b).orElse(null);
-                    if (validation == null) {
-                        this.diagnostics.error("CONFIG_COMMIT_FAILED", session.namespace(), schema.schemaId());
-                    }
-                    commitFailed.add(session.namespace());
-                }
-            }
-            catch (RuntimeException runtimeException) {
-                this.diagnostics.error("COMMIT_EXCEPTION", session.namespace(), runtimeException.toString());
-                commitFailed.add(session.namespace());
-            }
-        }
-        for (String id : commitFailed) {
-            rejected.add(id);
-            linkedHashMap.remove(id);
-        }
+        GeneRegistry.freeze();
+        PhenotypeRegistries.freeze();
+        PhenotypeResolver.clearCache();
         int order = 0;
         for (String string : resolution.order()) {
             if (!linkedHashMap.containsKey(string)) continue;
             this.loadOrder.put(string, order);
             AddonSession session = (AddonSession)linkedHashMap.get(string);
-            session.commitOverrides(order);
             order++;
             DependencyResolver.Node node = this.pending.get(string);
             try {
@@ -358,6 +394,16 @@ public final class ExtensionPlatform {
                 ExtensionPlatform.putCount(counts, "texture_override", session.textureOverrides.size());
                 ExtensionPlatform.putCount(counts, "description_override", session.descriptionOverrides.size());
                 ExtensionPlatform.putCount(counts, "mechanic_hook", session.mechanicOverrides.size());
+                ExtensionPlatform.putCount(counts, "effect_type", session.effectTypes.size());
+                ExtensionPlatform.putCount(counts, "effect_executor", session.effectExecutors.size());
+                ExtensionPlatform.putCount(counts, "effect_combiner", session.effectCombiners.size());
+                ExtensionPlatform.putCount(counts, "ability", session.abilities.size());
+                ExtensionPlatform.putCount(counts, "ability_executor", session.abilityExecutors.size());
+                ExtensionPlatform.putCount(counts, "ability_override", session.abilityBindings.size());
+                ExtensionPlatform.putCount(counts, "species_ability_adapter", session.abilityAdapters.size());
+                ExtensionPlatform.putCount(counts, "appearance_trait", session.appearanceTraits.size());
+                ExtensionPlatform.putCount(counts, "species_adapter", session.appearanceAdapters.size());
+                ExtensionPlatform.putCount(counts, "phenotype_contributor", session.phenotypeContributors.size());
             }
             ArrayList<String> codes = new ArrayList<String>();
             for (Diagnostic diagnostic : this.diagnostics.forSource(id)) {
@@ -371,6 +417,164 @@ public final class ExtensionPlatform {
             this.addonInfos.put(id, new AddonInfo(descriptor.id(), descriptor.version(), descriptor.name(), descriptor.authors(), descriptor.description(), loadedOk ? AddonInfo.Status.LOADED : AddonInfo.Status.REJECTED, descriptor.dependencyIds(), counts, codes));
         }
         this.frozen = true;
+    }
+
+
+    private static void markCommitFailed(java.util.List<String> failed, String addonId) {
+        if (!failed.contains(addonId)) {
+            failed.add(addonId);
+        }
+    }
+
+    private void rollbackCommit(GeneRegistry.Snapshot geneBaseline,
+            ExtensionRegistries.Snapshot registriesBaseline, DataTypeRuntime.Snapshot dataBaseline,
+            ConfigRegistry.Snapshot configBaseline, OverrideRegistry.Snapshot overrideBaseline,
+            PhenotypeRegistries.Snapshot phenotypeBaseline) {
+        GeneRegistry.restoreState(geneBaseline);
+        this.registries.restoreState(registriesBaseline);
+        this.dataRuntime.restoreState(dataBaseline);
+        this.configRegistry.restoreState(configBaseline);
+        OverrideRegistry.restoreState(overrideBaseline);
+        PhenotypeRegistries.restoreState(phenotypeBaseline);
+        PhenotypeResolver.clearCache();
+    }
+
+    /** Phase 1 of a commit: gene categories and authoritative gene definitions. */
+    private void commitSessionGenes(AddonSession session, java.util.List<String> failed) {
+        try {
+            for (GeneCategorySpec category : session.geneCategories.values()) {
+                if (!this.registries.putGeneCategory(category, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "gene category id already registered: " + category.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (Map.Entry<String, GeneSpec> entry : session.genes.entrySet()) {
+                GeneDefinition definition = ExtensionPlatform.toGeneDefinition(entry.getValue());
+                if (!GeneRegistry.registerExternal(definition)) {
+                    this.diagnostics.error("GENE_CONFLICT", session.namespace(), "gene id conflicts with an existing definition: " + entry.getKey());
+                    markCommitFailed(failed, session.namespace());
+                } else if (!this.registries.putGene(entry.getValue(), session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "gene content id already registered: " + entry.getKey());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+        }
+        catch (Throwable throwable) {
+            this.diagnostics.error("GENE_COMMIT_EXCEPTION", session.namespace(), throwable.toString());
+            markCommitFailed(failed, session.namespace());
+        }
+    }
+
+    /** Phase 2: additive gene-effect contributions. */
+    private void commitSessionContributions(AddonSession session, java.util.List<String> failed) {
+        try {
+            ArrayList<GeneEffectContribution> contributions = new ArrayList<GeneEffectContribution>(session.contributions.values());
+            contributions.sort(Comparator.comparing(GeneEffectContribution::id));
+            for (GeneEffectContribution contribution : contributions) {
+                GeneEffect effect = GeneEffect.of(contribution.kind(), contribution.target(), contribution.amount(), contribution.note());
+                if (!GeneRegistry.addEffectsAdditive(contribution.targetGeneId(), List.of(effect))) {
+                    this.diagnostics.error("GENE_EFFECT_TARGET_MISSING", session.namespace(), "contribution " + contribution.id() + " targets unknown gene " + contribution.targetGeneId());
+                    markCommitFailed(failed, session.namespace());
+                }
+                if (!this.registries.putContribution(contribution, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "gene effect id already registered: " + contribution.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+        }
+        catch (Throwable throwable) {
+            this.diagnostics.error("EFFECT_COMMIT_EXCEPTION", session.namespace(), throwable.toString());
+            markCommitFailed(failed, session.namespace());
+        }
+    }
+
+    /** Phase 3: additive content registries, config schemas and data types. */
+    private void commitSessionContent(AddonSession session, java.util.List<String> failed) {
+        try {
+            for (SpeciesSpec value : session.species.values()) {
+                if (!this.registries.putSpecies(value, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "species id already registered: " + value.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (OrganSpec value : session.organs.values()) {
+                if (!this.registries.putOrgan(value, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "organ id already registered: " + value.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (ExtensionDataType<?> dataType : session.dataTypes.values()) {
+                if (!this.dataRuntime.register(dataType, session.origin(), null)) {
+                    this.diagnostics.error("DATA_TYPE_COMMIT_FAILED", session.namespace(), dataType.id());
+                    markCommitFailed(failed, session.namespace());
+                } else if (!this.registries.putDataType(dataType, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "data type id already registered: " + dataType.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (BehaviorSpec value : session.behaviors.values()) {
+                if (!this.registries.putBehavior(value, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "behavior id already registered: " + value.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (InheritanceRuleSpec value : session.inheritanceRules.values()) {
+                if (!this.registries.putInheritanceRule(value, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "inheritance rule id already registered: " + value.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (MachineSpec value : session.machines.values()) {
+                if (!this.registries.putMachine(value, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "machine id already registered: " + value.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (ProcessingRecipeSpec value : session.recipes.values()) {
+                if (!this.registries.putRecipe(value, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "recipe id already registered: " + value.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (GuideChapterSpec value : session.guideChapters.values()) {
+                if (!this.registries.putGuideChapter(value, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "guide chapter id already registered: " + value.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (WorldgenSpec value : session.worldgen.values()) {
+                if (!this.registries.putWorldgen(value, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "worldgen id already registered: " + value.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (ScriptExtensionSpec value : session.scripts.values()) {
+                if (!this.registries.putScript(value, session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "script id already registered: " + value.id());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (Map.Entry<String, Set<String>> entry : session.tags.entrySet()) {
+                if (!this.registries.putTag(entry.getKey(), entry.getValue(), session.origin(), null)) {
+                    this.diagnostics.error("DUPLICATE_ID", session.namespace(), "tag already registered: " + entry.getKey());
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+            for (ConfigSchemaSpec schema : session.configSchemas.values()) {
+                if (!this.configRegistry.register(schema, session.origin(), true, null)) {
+                    Diagnostic validation = this.diagnostics.forSource(session.namespace()).stream()
+                            .filter(Diagnostic::isError).reduce((a, b) -> b).orElse(null);
+                    if (validation == null) {
+                        this.diagnostics.error("CONFIG_COMMIT_FAILED", session.namespace(), schema.schemaId());
+                    }
+                    markCommitFailed(failed, session.namespace());
+                }
+            }
+        }
+        catch (Throwable throwable) {
+            this.diagnostics.error("COMMIT_EXCEPTION", session.namespace(), throwable.toString());
+            markCommitFailed(failed, session.namespace());
+        }
     }
 
     private static void putCount(Map<String, Integer> counts, String key, int value) {
@@ -588,6 +792,8 @@ public final class ExtensionPlatform {
         this.dataRuntime.clear();
         OverrideRegistry.clear();
         GeneRegistry.resetExtensions();
+        PhenotypeRegistries.resetExtensionsForTesting();
+        PhenotypeResolver.clearCache();
         this.frozen = false;
         this.coreBootstrapped = false;
         this.bootstrapCore();
@@ -598,8 +804,8 @@ public final class ExtensionPlatform {
     }
 
     public static void verifyCoreProtection() {
-        if (GeneRegistry.coreSnapshot().size() != 48) {
-            throw new IllegalStateException("core gene snapshot must contain 48 definitions");
+        if (GeneRegistry.coreSnapshot().size() != 50) {
+            throw new IllegalStateException("core gene snapshot must contain 50 definitions");
         }
     }
 }

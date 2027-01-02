@@ -66,6 +66,7 @@ public final class ModCreativeTab {
                 output.accept(ModItems.REVERSE_TRANSCRIPTASE.get());
                 output.accept(ModItems.DNA_LIGASE.get());
                 output.accept(ModItems.CULTURE_MEDIUM.get());
+                output.accept(ModItems.GENERAL_FEED.get());
                 output.accept(ModItems.BIO_MASS.get());
                 output.accept(ModItems.BIO_FIBER.get());
                 // Three fixed sample-tube items (shared container class, distinct payloads).

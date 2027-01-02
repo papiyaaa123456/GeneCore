@@ -1,25 +1,24 @@
 package com.genecore.client;
 
 import com.genecore.GeneCore;
+import com.genecore.machine.AnimalSummaries;
 import com.genecore.machine.BioProductionChamberBlockEntity;
 import com.genecore.machine.MachineLayout;
 import com.genecore.machine.MachineMenu;
 import com.genecore.machine.MachineStatus;
-import com.genecore.network.Stage20ChamberActionPayload;
 
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Inventory;
-import net.neoforged.neoforge.network.PacketDistributor;
 
 /**
- * Bio-Production Chamber screen. Draws the four machine slots (feed input, two outputs, water
- * input), the player inventory grid and the energy/progress bars on top of the minimal Stage-20
- * panel texture. Production direction is never selectable here: it is derived from the hosted
- * animal's genes. The only action is taking the hosted animal back out.
+ * Bio-Production Chamber screen. Food sits in the former raw-material slot, water is drawn as a
+ * Thermal-style vertical tank gauge (refilled by right-clicking the block with a bucket/bottle),
+ * and the hosted individual is shown as a simple species/growth overview.
+ * Animals enter via the individual input slot or a filled Bio Container right-click, and leave
+ * via the individual output slot or sneak-right-click with an empty Bio Container.
  */
 public class BioProductionChamberScreen extends AbstractContainerScreen<MachineMenu> {
     private static final ResourceLocation BACKGROUND = TextureOverrides.gui(ResourceLocation.fromNamespaceAndPath(
@@ -32,14 +31,23 @@ public class BioProductionChamberScreen extends AbstractContainerScreen<MachineM
     private static final int CYAN_LIGHT = 0xFF9FF3FA;
     private static final int GREEN = 0xFF7DF0BE;
     private static final int MUTED = 0xFF9FB4C8;
+    private static final int WATER = 0xFF3B9BE8;
+    private static final int WATER_LIGHT = 0xFF9ED8FF;
 
-    private static final int ENERGY_X = 10;
+    private static final int ENERGY_X = 8;
     private static final int ENERGY_Y = 18;
     private static final int ENERGY_W = 6;
-    private static final int ENERGY_H = 50;
+    private static final int ENERGY_H = 52;
+    private static final int WATER_X = 44;
+    private static final int WATER_Y = 20;
+    private static final int WATER_W = 12;
+    private static final int WATER_H = 20;
+    private static final int PREVIEW_X = 66;
+    private static final int PREVIEW_Y = 20;
+    private static final int PREVIEW_W = 46;
+    private static final int PREVIEW_H = 52;
 
     private final MachineLayout layout;
-    private Button takeButton;
 
     public BioProductionChamberScreen(MachineMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
@@ -48,23 +56,12 @@ public class BioProductionChamberScreen extends AbstractContainerScreen<MachineM
         this.imageHeight = 166;
     }
 
-    @Override
-    protected void init() {
-        super.init();
-        this.takeButton = Button.builder(Component.translatable("gui.genecore.bio_production.take_animal"),
-                b -> PacketDistributor.sendToServer(new Stage20ChamberActionPayload(this.menu.getPos(),
-                        Stage20ChamberActionPayload.MACHINE_BIO_PRODUCTION,
-                        BioProductionChamberBlockEntity.ACTION_RELEASE_ANIMAL)))
-                .bounds(this.leftPos + 112, this.topPos + 70, 54, 12).build();
-        this.addRenderableWidget(this.takeButton);
-    }
-
     private static void slotFrame(GuiGraphics g, int x, int y) {
         g.fill(x, y, x + 18, y + 18, SLOT_BORDER);
         g.fill(x + 1, y + 1, x + 17, y + 17, SLOT_BG);
     }
 
-    private static void bar(GuiGraphics g, int x, int y, int w, int h, double ratio, int color, int light) {
+    private static void verticalBar(GuiGraphics g, int x, int y, int w, int h, double ratio, int color, int light) {
         g.fill(x - 1, y - 1, x + w + 1, y + h + 1, SLOT_BORDER);
         g.fill(x, y, x + w, y + h, SLOT_BG);
         int fill = (int) Math.round(h * Math.max(0.0D, Math.min(1.0D, ratio)));
@@ -73,6 +70,15 @@ public class BioProductionChamberScreen extends AbstractContainerScreen<MachineM
             g.fill(x, top, x + w, y + h, color);
             g.fill(x, top, x + w, top + 1, light);
         }
+    }
+
+    private static void drawScaled(GuiGraphics g, net.minecraft.client.gui.Font font, Component text,
+            int x, int y, float scale, int color) {
+        g.pose().pushPose();
+        g.pose().translate(x, y, 0.0F);
+        g.pose().scale(scale, scale, 1.0F);
+        g.drawString(font, text, 0, 0, color, false);
+        g.pose().popPose();
     }
 
     @Override
@@ -94,8 +100,25 @@ public class BioProductionChamberScreen extends AbstractContainerScreen<MachineM
         for (int col = 0; col < 9; col++) {
             slotFrame(graphics, x + 8 + col * 18 - 1, y + 142 - 1);
         }
-        bar(graphics, x + ENERGY_X, y + ENERGY_Y, ENERGY_W, ENERGY_H,
-                this.menu.getEnergyStored() / (double) this.menu.getEnergyCapacity(), GREEN, 0xFFB8F8D4);
+        double energyRatio = this.menu.getEnergyStored() / (double) this.menu.getEnergyCapacity();
+        verticalBar(graphics, x + ENERGY_X, y + ENERGY_Y, ENERGY_W, ENERGY_H, energyRatio, GREEN, 0xFFB8F8D4);
+        int water = this.menu.getData(BioProductionChamberBlockEntity.DATA_WATER_BUFFER);
+        verticalBar(graphics, x + WATER_X, y + WATER_Y, WATER_W, WATER_H,
+                water / (double) BioProductionChamberBlockEntity.MAX_WATER_BUFFER, WATER, WATER_LIGHT);
+        int food = this.menu.getData(BioProductionChamberBlockEntity.DATA_FOOD_BUFFER);
+        // Food buffer pip next to the food slot (the actual food item still sits in the slot).
+        int foodRatioX = x + 22;
+        int foodRatioY = y + 40;
+        graphics.fill(foodRatioX, foodRatioY, foodRatioX + 18, foodRatioY + 2, SLOT_BORDER);
+        int foodFill = (int) Math.round(18.0D * Math.max(0.0D, Math.min(1.0D,
+                food / (double) BioProductionChamberBlockEntity.MAX_FOOD_BUFFER)));
+        if (foodFill > 0) {
+            graphics.fill(foodRatioX, foodRatioY, foodRatioX + foodFill, foodRatioY + 2, 0xFFD6A85A);
+        }
+        graphics.fill(x + PREVIEW_X - 1, y + PREVIEW_Y - 1, x + PREVIEW_X + PREVIEW_W + 1,
+                y + PREVIEW_Y + PREVIEW_H + 1, SLOT_BORDER);
+        graphics.fill(x + PREVIEW_X, y + PREVIEW_Y, x + PREVIEW_X + PREVIEW_W,
+                y + PREVIEW_Y + PREVIEW_H, SLOT_BG);
         double ratio = Math.max(0.0D, Math.min(1.0D,
                 this.menu.getProgressValue() / (double) this.menu.getMaxProgressValue()));
         int progressColor = this.menu.getStatus() == MachineStatus.NO_ENERGY ? 0xFF8A3A32 : CYAN;
@@ -117,43 +140,52 @@ public class BioProductionChamberScreen extends AbstractContainerScreen<MachineM
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
         graphics.drawString(this.font, this.title, 8, 5, 0xFFE6F3F8, false);
         int status = this.menu.getStatus();
-        graphics.drawString(this.font, MachineStatus.describe(status), 22, 16,
+        graphics.drawString(this.font, MachineStatus.describe(status), 8, 15,
                 0xFF000000 | MachineStatus.color(status), false);
-        int hosted = this.menu.getData(BioProductionChamberBlockEntity.DATA_HAS_HOSTED);
-        Component hostedText = Component.translatable("gui.genecore.bio_production.hosted",
-                Component.translatable(hosted > 0 ? "gui.genecore.bio_production.hosted_yes"
-                        : "gui.genecore.bio_production.hosted_no"));
-        graphics.drawString(this.font, hostedText, 22, 26, hosted > 0 ? GREEN : MUTED, false);
-        int nutrients = this.menu.getData(BioProductionChamberBlockEntity.DATA_NUTRIENT_BUFFER);
-        Component nutrient = Component.translatable("gui.genecore.bio_production.nutrient",
-                nutrients, BioProductionChamberBlockEntity.MAX_NUTRIENT_BUFFER);
-        graphics.drawString(this.font, this.font.plainSubstrByWidth(nutrient.getString(), 94),
-                22, 56, CYAN_LIGHT, false);
+
+        int type = this.menu.getData(BioProductionChamberBlockEntity.DATA_ANIMAL_TYPE);
+        int stage = this.menu.getData(BioProductionChamberBlockEntity.DATA_ANIMAL_STAGE);
+        int px = PREVIEW_X + 3;
+        if (type < 0) {
+            drawScaled(graphics, this.font, Component.translatable("gui.genecore.chamber.no_animal"),
+                    px, PREVIEW_Y + 6, 0.72F, MUTED);
+        } else {
+            drawScaled(graphics, this.font, AnimalSummaries.speciesStageLine(type, stage),
+                    px, PREVIEW_Y + 5, 0.68F, 0xFFE6F3F8);
+        }
+        int food = this.menu.getData(BioProductionChamberBlockEntity.DATA_FOOD_BUFFER);
         int water = this.menu.getData(BioProductionChamberBlockEntity.DATA_WATER_BUFFER);
-        Component waterText = Component.translatable("gui.genecore.bio_production.water",
-                water, BioProductionChamberBlockEntity.MAX_WATER_BUFFER);
-        graphics.drawString(this.font, this.font.plainSubstrByWidth(waterText.getString(), 94),
-                22, 66, 0xFF7DD3FC, false);
+        drawScaled(graphics, this.font, Component.translatable("gui.genecore.chamber.food",
+                food, BioProductionChamberBlockEntity.MAX_FOOD_BUFFER), px, PREVIEW_Y + 28, 0.70F, 0xFFD6A85A);
+        drawScaled(graphics, this.font, Component.translatable("gui.genecore.chamber.water",
+                water, BioProductionChamberBlockEntity.MAX_WATER_BUFFER), px, PREVIEW_Y + 39, 0.70F, WATER_LIGHT);
+
         Component primary = Component.translatable("gui.genecore.bio_production.output_primary");
-        graphics.drawString(this.font, primary, 168 - this.font.width(primary), 17, MUTED, false);
+        graphics.drawString(this.font, primary, 140 - this.font.width(primary), 45, MUTED, false);
         Component secondary = Component.translatable("gui.genecore.bio_production.output_secondary");
-        graphics.drawString(this.font, secondary, 172 - this.font.width(secondary), 56, MUTED, false);
-        graphics.drawString(this.font, Component.translatable("gui.genecore.bio_production.hint_short"),
-                8, 75, MUTED, false);
+        graphics.drawString(this.font, secondary, 140 - this.font.width(secondary), 65, MUTED, false);
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        if (this.takeButton != null) {
-            this.takeButton.active = this.menu.getData(BioProductionChamberBlockEntity.DATA_HAS_HOSTED) > 0;
-        }
         super.render(graphics, mouseX, mouseY, partialTick);
         this.renderTooltip(graphics, mouseX, mouseY);
+        if (this.hoveredSlot != null && this.hoveredSlot.hasItem()) {
+            return;
+        }
         int rx = mouseX - this.leftPos;
         int ry = mouseY - this.topPos;
-        if (rx >= 5 && rx <= 21 && ry >= 13 && ry <= 73) {
+        if (rx >= ENERGY_X - 2 && rx <= ENERGY_X + ENERGY_W + 2
+                && ry >= ENERGY_Y - 2 && ry <= ENERGY_Y + ENERGY_H + 2) {
             graphics.renderTooltip(this.font, Component.translatable("gui.genecore.energy.tooltip",
                     this.menu.getEnergyStored(), this.menu.getEnergyCapacity()), mouseX, mouseY);
+            return;
+        }
+        if (rx >= WATER_X - 2 && rx <= WATER_X + WATER_W + 2
+                && ry >= WATER_Y - 2 && ry <= WATER_Y + WATER_H + 2) {
+            graphics.renderTooltip(this.font, Component.translatable("gui.genecore.chamber.water",
+                    this.menu.getData(BioProductionChamberBlockEntity.DATA_WATER_BUFFER),
+                    BioProductionChamberBlockEntity.MAX_WATER_BUFFER), mouseX, mouseY);
             return;
         }
         if (rx >= this.layout.barX() && rx <= this.layout.barX() + this.layout.barW()
@@ -164,24 +196,23 @@ public class BioProductionChamberScreen extends AbstractContainerScreen<MachineM
                     mouseX, mouseY);
             return;
         }
-        if (rx >= 20 && rx <= 120 && ry >= 14 && ry <= 34) {
-            graphics.renderTooltip(this.font, Component.translatable("gui.genecore.bio_production.hint"),
-                    mouseX, mouseY);
-            return;
-        }
-        if (rx >= 22 && rx <= 118 && ry >= 54 && ry <= 64) {
-            graphics.renderTooltip(this.font, Component.translatable("gui.genecore.bio_production.hint"),
-                    mouseX, mouseY);
-            return;
-        }
-        if (rx >= 22 && rx <= 118 && ry >= 64 && ry <= 74) {
-            graphics.renderTooltip(this.font, Component.translatable("gui.genecore.bio_production.water_hint"),
-                    mouseX, mouseY);
-            return;
-        }
-        if (rx >= 6 && rx <= 160 && ry >= 73 && ry <= 84) {
-            graphics.renderTooltip(this.font, Component.translatable("gui.genecore.bio_production.hint"),
-                    mouseX, mouseY);
+        if (this.hoveredSlot != null) {
+            int slotIndex = this.hoveredSlot.index;
+            if (slotIndex == BioProductionChamberBlockEntity.SLOT_ANIMAL_INPUT) {
+                graphics.renderTooltip(this.font,
+                        Component.translatable("gui.genecore.chamber.animal_input"), mouseX, mouseY);
+                return;
+            }
+            if (slotIndex == BioProductionChamberBlockEntity.SLOT_ANIMAL_OUTPUT) {
+                graphics.renderTooltip(this.font,
+                        Component.translatable("gui.genecore.chamber.animal_output"), mouseX, mouseY);
+                return;
+            }
+            if (slotIndex == BioProductionChamberBlockEntity.SLOT_FOOD) {
+                graphics.renderTooltip(this.font, Component.translatable("gui.genecore.chamber.food",
+                        this.menu.getData(BioProductionChamberBlockEntity.DATA_FOOD_BUFFER),
+                        BioProductionChamberBlockEntity.MAX_FOOD_BUFFER), mouseX, mouseY);
+            }
         }
     }
 }

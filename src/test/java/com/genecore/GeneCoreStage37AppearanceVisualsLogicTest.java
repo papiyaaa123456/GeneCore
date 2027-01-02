@@ -50,12 +50,18 @@ public final class GeneCoreStage37AppearanceVisualsLogicTest {
 
     private static void appearanceProjectionChecks() {
         String appearance = read("src/main/java/com/genecore/genecore/MobAppearance.java");
-        for (String gene : List.of("CHICKEN_FEATHER", "COW_HIDE", "CRYSTAL", "ARMOR", "GIANT", "GLOW", "SPIKE",
-                "LUMINOUS", "THORN_ARMOR", "FROST_ADAPTATION", "BIOLUMINESCENCE", "TOXIC_SPINES", "MINIATURE",
-                "HOLLOW_BONES", "CLIMBING_CLAWS", "AQUATIC_ADAPTATION", "TRANSLUCENT_SKIN", "SILK_SPINNERET",
-                "TAIL_CLUB", "VENOM_FANG")) {
-            check(appearance.contains("isAppearanceActive(GeneCatalog." + gene + ")"),
-                    "MobAppearance projects appearance gene " + gene);
+        String traits = read("src/main/java/com/genecore/foundation/phenotype/AppearanceTraitRegistry.java");
+        String resolver = read("src/main/java/com/genecore/foundation/phenotype/AppearanceResolver.java");
+        check(appearance.contains("PhenotypeRuntime.of(entity, profile)")
+                        && appearance.contains("ResolvedAppearance a = phenotype.appearance()")
+                        && !appearance.contains("GeneCatalog."),
+                "MobAppearance projects the resolved appearance without per-gene branches");
+        for (String trait : List.of("chicken_feather", "cow_hide", "crystal", "armor", "giant", "glow", "spike",
+                "luminous", "thorn_armor", "frost_adaptation", "bioluminescence", "toxic_spines", "miniature",
+                "hollow_bones", "climbing_claws", "aquatic_adaptation", "translucent_skin", "silk_spinneret",
+                "tail_club", "venom_fang")) {
+            check(traits.contains("AppearanceTraitSpec.builder(\"" + trait + "\")"),
+                    "AppearanceTraitRegistry defines appearance trait " + trait);
         }
         for (String forbidden : List.of("HORSE_SPEED", "HORSE_JUMP", "COW_MILK", "HARDY_CONSTITUTION",
                 "HYPER_METABOLISM", "SWIFT", "SHEEP_WOOL", "VILLAGER_TRADE")) {
@@ -67,11 +73,14 @@ public final class GeneCoreStage37AppearanceVisualsLogicTest {
                 "boolean venomFangs")) {
             check(appearance.contains(field), "MobAppearance exposes " + field);
         }
-        check(appearance.contains("MINIATURE_MIN_SCALE") && appearance.contains("1.0F - 0.35F * stage.expressionFactor()"),
-                "miniature gene shrinks the model through a bounded expression curve");
+        check(appearance.contains("MINIATURE_MIN_SCALE")
+                        && traits.contains("scaleRule(\"miniature\")") && traits.contains("scaleRule(\"giant\")")
+                        && traits.contains("scaleRule(\"slender\")")
+                        && resolver.contains("0.55f") && resolver.contains("1.0f - 0.45f * growth"),
+                "miniature/giant/slender scaling is defined by trait rules and bounded in the resolver");
         check(appearance.contains("public float scaleX()") && appearance.contains("public float scaleY()")
-                        && appearance.contains("public float scaleZ()") && appearance.contains("this.slender ? 0.82F")
-                        && appearance.contains("this.slender ? 1.06F") && appearance.contains("this.slender ? 0.88F"),
+                        && appearance.contains("public float scaleZ()") && appearance.contains("this.slender ? 0.72F")
+                        && appearance.contains("this.slender ? 1.12F") && appearance.contains("this.slender ? 0.78F"),
                 "slender gene applies a non-uniform tall/narrow frame scale");
         check(appearance.contains("public boolean hasAccessoryGeometry()")
                         && appearance.contains("this.tailClub || this.venomFangs"),
@@ -99,23 +108,27 @@ public final class GeneCoreStage37AppearanceVisualsLogicTest {
                 "silk spinneret and trailing strands have dedicated geometry");
 
         String layer = read("src/main/java/com/genecore/client/GeneAccessoryLayer.java");
-        for (String accessor : List.of("app.crystal()", "app.armor()", "app.spike()", "app.feather()",
-                "app.hide()", "app.thorn()", "app.frost()", "app.luminous()", "app.bioluminescence()",
-                "app.glow()", "app.claws()", "app.fins()", "app.silk()", "app.tailClub()", "app.venomFangs()")) {
-            check(layer.contains(accessor), "accessory layer renders " + accessor);
+        for (String partKey : List.of("crystal", "armor", "spikes", "feathers", "hide", "thorn", "frost", "luminous",
+                "biolum", "glow", "claws", "fins", "silk", "tail", "fangs", "venomDrops")) {
+            check(layer.contains("case \"" + partKey + "\" -> this.model."),
+                    "accessory layer maps resolved part key " + partKey);
         }
+        check(layer.contains("for (ResolvedAppearanceLayer layer : appearance.layers())")
+                        && !layer.contains("GeneCatalog."),
+                "accessory layer consumes resolved appearance layers without gene-id branches");
+        String traits = read("src/main/java/com/genecore/foundation/phenotype/AppearanceTraitRegistry.java");
         for (String texture : List.of("gene_crystal", "gene_armor", "gene_thorn", "gene_feather", "gene_hide",
                 "gene_frost", "gene_silk", "gene_tail", "gene_fang", "gene_claw", "gene_fin", "gene_luminous",
                 "gene_biolum", "gene_glow", "gene_venom")) {
-            check(layer.contains("tex(\"" + texture + ".png\")"), "accessory layer binds texture " + texture);
+            check(traits.contains("tex(\"" + texture + ".png\")"), "appearance trait binds texture " + texture);
         }
         check(layer.contains("RenderType.entityTranslucentEmissive(texture)")
                         && layer.contains("RenderType.entityTranslucent(texture)")
                         && layer.contains("RenderType.entityCutoutNoCull(texture)"),
                 "emissive, translucent and cutout traits choose matching render layers");
-        check(layer.contains("instanceof MutantMobModel") && layer.contains("variant != MutantVariant.THORN_COW")
-                        && layer.contains("variant != MutantVariant.FROST_CRYSTAL_SHEEP")
-                        && layer.contains("variant != MutantVariant.LUMINOUS_CHICKEN"),
+        check(layer.contains("instanceof MutantMobModel") && layer.contains("variant == MutantVariant.THORN_COW")
+                        && layer.contains("variant == MutantVariant.FROST_CRYSTAL_SHEEP")
+                        && layer.contains("variant == MutantVariant.LUMINOUS_CHICKEN"),
                 "dedicated species models keep their own addon geometry without duplicate layers");
         check(layer.contains("1.5F * (1.0F - heightScale)") && layer.contains("entity.getBbWidth()")
                         && layer.contains("entity.getBbHeight()"),
@@ -124,12 +137,14 @@ public final class GeneCoreStage37AppearanceVisualsLogicTest {
 
     private static void overlayAndRendererChecks() {
         String overlay = read("src/main/java/com/genecore/client/GeneOverlayLayer.java");
-        for (String gene : List.of("CHICKEN_FEATHER", "GLOW", "BIOLUMINESCENCE", "LUMINOUS", "TRANSLUCENT_SKIN")) {
-            check(overlay.contains("isAppearanceActive(GeneCatalog." + gene + ")"),
-                    "overlay layer renders appearance gene " + gene);
-        }
-        check(overlay.contains("luminous_overlay.png") && overlay.contains("gene_translucent.png"),
-                "overlay layer binds drawn luminous and translucent overlay textures");
+        check(overlay.contains("ResolvedAppearance appearance = PhenotypeRuntime.of(entity, profile).appearance()")
+                        && overlay.contains("for (ResolvedAppearanceLayer layer : appearance.layers())")
+                        && !overlay.contains("GeneCatalog."),
+                "overlay layer consumes resolved appearance layers without gene-id checks");
+        String traits = read("src/main/java/com/genecore/foundation/phenotype/AppearanceTraitRegistry.java");
+        check(traits.contains("luminous_overlay.png") && traits.contains("gene_translucent.png")
+                        && traits.contains("glow_overlay.png") && traits.contains("feather_overlay.png"),
+                "appearance traits bind drawn luminous, translucent and glow overlay textures");
         check(!overlay.contains("profile.isActive("), "overlay layer stays on the appearance gate");
 
         for (String renderer : List.of("MutantChickenRenderer", "MutantCowRenderer", "MutantSheepRenderer",

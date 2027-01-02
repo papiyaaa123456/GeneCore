@@ -47,16 +47,27 @@ $env:GRADLE_USER_HOME = 'D:\mcdev\gradle-home'
 .\gradlew.bat jar --offline --console=plain
 
 # 逻辑测试（纯 Java，不启动 Minecraft）
-.\gradlew.bat stage5LogicTest stage8LogicTest stage9LogicTest stage19LogicTest stage21LogicTest `
-  stage21SampleTubeLogicTest stage22LogicTest stage22ExampleAddonRun stage22P2LogicTest `
-  stage26LogicTest stage27LogicTest stage28LogicTest stage29LogicTest stage30LogicTest stage31LogicTest `
-  stage32LogicTest --offline --console=plain
+.\gradlew.bat stage01LogicTest stage01ReviewFixesLogicTest stage5LogicTest stage8LogicTest stage9LogicTest `
+  stage19LogicTest stage21LogicTest stage21SampleTubeLogicTest stage22LogicTest stage22ExampleAddonRun `
+  stage22P2LogicTest stage26LogicTest stage27LogicTest stage28LogicTest stage29LogicTest stage30LogicTest `
+  stage31LogicTest stage32LogicTest stage33LogicTest stage34LogicTest stage35LogicTest stage37LogicTest `
+  stage38LogicTest stage39LogicTest stage02LogicTest --offline --console=plain
+
+# GameTest（真实 Minecraft 服务端事件）
+.\gradlew.bat runGameTestServer --offline --console=plain
 
 # 结构与资源静态检查
 python tools\p2_consolidation_check.py
 ```
 
-产物 JAR 输出到 `build/libs/GeneCore-1.0.0.jar`，用于正式发布/存档替换的版本会归档到 `dist/` 并附交付报告。
+产物 JAR 输出到 `build/libs/GeneCore-1.0.1.jar`，用于正式发布/存档替换的版本会归档到 `dist/` 并附交付报告。
+
+## 版本说明（1.0.1）
+
+- 统一基因能力注册、解析、执行与物种适配：Genotype → GeneRegistry → ExpressionService → PhenotypeResolver → ResolvedPhenotype → AbilityExecutionSystem → AbilityExecutor → AbilityHost。
+- 27 个内置能力全部具备真实执行器（含 `wall_climb`、`water_breathing`、`dim_camouflage`、`growth_rate`、`litter_size_plus_one`、`heat_resistance`、`poison_immunity`、`pheromone_call`、`ore_sense`、`adrenaline_rush`、`emergency_molt`、`echolocation`、`static_discharge`、`intimidate`、`fall_cushion`、`venom_bite`、`hardy`）。
+- 修复荆棘反伤、夜间发光、寒冷适应对鸡/牛/羊的硬编码限制，能力效果与外观 trait 彻底分离。
+- 新增附属能力执行器注册/替换/取消、物种能力适配器与六态诊断 API；保留既有机制替换钩子与 GPL-3.0 开源许可。
 
 ## 许可证
 

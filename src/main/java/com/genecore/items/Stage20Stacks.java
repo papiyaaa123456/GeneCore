@@ -36,6 +36,35 @@ public final class Stage20Stacks {
         return data == null || !data.hasIndividualId() ? null : data;
     }
 
+    /** True for an empty Bio Container (the item is the container, but it carries no animal record). */
+    public static boolean isEmptyBioContainer(ItemStack stack) {
+        return stack != null && !stack.isEmpty() && stack.is(ModItems.BIO_CONTAINER.get()) && animalOf(stack) == null;
+    }
+
+    /**
+     * Replaces the container held by the player: one held container becomes the new stack; if a
+     * stacked container was somehow held (commands/legacy), one is consumed and the result is
+     * added to the inventory or dropped.
+     */
+    public static void replaceHeldStack(net.minecraft.world.entity.player.Player player,
+            net.minecraft.world.InteractionHand hand, ItemStack original, ItemStack result) {
+        if (player == null || hand == null || result == null) {
+            return;
+        }
+        if (original == null || original.getCount() <= 1) {
+            player.setItemInHand(hand, result);
+        } else {
+            original.shrink(1);
+            if (!player.getInventory().add(result)) {
+                player.drop(result, false);
+            }
+        }
+        player.getInventory().setChanged();
+        if (player instanceof net.minecraft.server.level.ServerPlayer serverPlayer) {
+            serverPlayer.containerMenu.broadcastChanges();
+        }
+    }
+
     public static ItemStack totipotentCell(TotipotentCell cell) {
         ItemStack stack = new ItemStack(ModItems.TOTIPOTENT_CELL.get());
         if (cell != null && cell.valid()) {

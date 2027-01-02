@@ -3,6 +3,7 @@ package com.genecore.api;
 import com.genecore.api.AddonDescriptor;
 import com.genecore.api.AddonInfo;
 import com.genecore.api.ApiVersion;
+import com.genecore.api.AbilityOverrideBus;
 import com.genecore.api.ConfigQuery;
 import com.genecore.api.ContentQuery;
 import com.genecore.api.DataService;
@@ -52,6 +53,56 @@ public final class GeneCoreApi {
      */
     public static ExtensionOverrides extensions() {
         return OverrideRegistry.externalOverrides();
+    }
+
+    /**
+     * Stage 02: always-available global ability override bus. Use {@code replace(...)} to own an
+     * ability with a custom executor or {@code cancel(...)} to disable it immediately.
+     */
+    public static AbilityOverrideBus abilityExecutors() {
+        return GlobalAbilityOverrideBus.INSTANCE;
+    }
+
+    /** Stage 02: registers an immediate external species ability adapter. */
+    public static boolean registerSpeciesAbilityAdapter(
+            com.genecore.foundation.ability.SpeciesAbilityAdapterSpec spec) {
+        if (spec == null) {
+            return false;
+        }
+        com.genecore.foundation.ability.SpeciesAbilityAdapterRegistry.registerExternal("genecore:api", spec);
+        return true;
+    }
+
+    /** Stage 02: unified status of one ability on one entity (server or client read-only). */
+    public static com.genecore.foundation.ability.AbilityStatus abilityStatus(
+            net.minecraft.world.entity.LivingEntity entity, String abilityId) {
+        return com.genecore.genecore.AbilityExecutionSystem.status(entity, abilityId);
+    }
+
+    /** Stage 02: statuses of every ability relevant to this entity's genotype/phenotype. */
+    public static List<com.genecore.foundation.ability.AbilityStatus> abilityStatuses(
+            net.minecraft.world.entity.LivingEntity entity) {
+        return com.genecore.genecore.AbilityExecutionSystem.statuses(entity);
+    }
+
+    /** Stage 02: human-readable diagnosis for why an ability is or is not effective. */
+    public static String abilityDiagnosis(net.minecraft.world.entity.LivingEntity entity, String abilityId) {
+        return com.genecore.genecore.AbilityExecutionSystem.diagnose(entity, abilityId);
+    }
+
+    /** Stage 02: true only when the ability definition has a real wired executor and is not cancelled. */
+    public static boolean isAbilityImplemented(String abilityId) {
+        return com.genecore.foundation.ability.AbilityStatusResolver.isImplemented(abilityId);
+    }
+
+    /** Stage 02: globally enable/disable one ability at runtime (server authoritative). */
+    public static void setAbilityEnabled(String abilityId, boolean enabled) {
+        com.genecore.genecore.AbilityExecutionSystem.setAbilityEnabled(abilityId, enabled);
+    }
+
+    /** Stage 02: bounded ability execution diagnostic buffer. */
+    public static List<com.genecore.foundation.ability.AbilityDiagnosticEntry> abilityDiagnostics() {
+        return com.genecore.foundation.ability.AbilityDiagnosticLog.entries();
     }
 
     /** Every mechanic hook point exposed by the host, for integration mod discovery/UI. */

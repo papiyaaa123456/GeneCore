@@ -51,6 +51,86 @@ public interface AddonContext {
 
     public boolean addGeneEffect(GeneEffectContribution var1);
 
+    /**
+     * Registers a custom effect type for the unified phenotype resolver. The type id is namespaced
+     * with this addon's namespace when omitted; its executor/combiner ids must be registered through
+     * {@link #registerEffectExecutor} / {@link #registerEffectCombiner} (or reference core ids).
+     */
+    public default boolean registerEffectType(com.genecore.foundation.phenotype.EffectTypeSpec spec) {
+        return false;
+    }
+
+    /** Registers a custom effect executor invoked for resolved effects of types using this id. */
+    public default boolean registerEffectExecutor(String executorId,
+            com.genecore.foundation.phenotype.EffectExecutor executor) {
+        return false;
+    }
+
+    /** Registers a custom combination strategy referenced by {@link EffectTypeSpec#combinerId()}. */
+    public default boolean registerEffectCombiner(String combinerId,
+            com.genecore.foundation.phenotype.EffectCombiner combiner) {
+        return false;
+    }
+
+    /** Registers an ability definition (declared-only unless executable + executor id are supplied). */
+    public default boolean registerAbility(com.genecore.foundation.phenotype.AbilitySpec spec) {
+        return false;
+    }
+
+    /**
+     * Registers a Stage 02 ability executor keyed by a namespaced executor id. The executor is
+     * called by the unified {@code AbilityExecutionSystem} with the authoritative resolved
+     * phenotype and merged parameters; it never receives raw genes.
+     */
+    public default boolean registerAbilityExecutor(String executorId,
+            com.genecore.foundation.ability.AbilityExecutor executor) {
+        return false;
+    }
+
+    /**
+     * Returns the staged ability override bus for this addon. Use {@link AbilityOverrideBus#replace}
+     * to replace a default ability executor or {@link AbilityOverrideBus#cancel} to disable one.
+     */
+    public default AbilityOverrideBus abilityExecutors() {
+        return AbilityOverrideBus.NONE;
+    }
+
+    /**
+     * Registers a species ability adapter declaring supported/blocked abilities and species
+     * parameter overrides. Third-party species should register an adapter instead of modifying
+     * GeneCore core code.
+     */
+    public default boolean registerSpeciesAbilityAdapter(
+            com.genecore.foundation.ability.SpeciesAbilityAdapterSpec spec) {
+        return false;
+    }
+
+    /** Registers a new appearance trait with its layers, palette, flags and scaling rule. */
+    public default boolean registerAppearanceTrait(com.genecore.foundation.phenotype.AppearanceTraitSpec spec) {
+        return false;
+    }
+
+    /** Registers a third-party or replacement species appearance adapter. */
+    public default boolean registerSpeciesAppearanceAdapter(
+            com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec spec) {
+        return false;
+    }
+
+    /** Adds visual capabilities to an existing (or previously unregistered) entity type adapter. */
+    public default boolean extendSpeciesAppearanceCapabilities(String entityTypeId, Set<String> extraCapabilities) {
+        return false;
+    }
+
+    /**
+     * Registers a synthetic phenotype contributor (for example to attach a custom effect type to
+     * genes or species-specific combinations). Higher priority contributors run first; equal
+     * priorities follow registration order.
+     */
+    public default boolean registerPhenotypeContributor(String id, int priority,
+            com.genecore.foundation.phenotype.PhenotypeContributor contributor) {
+        return false;
+    }
+
     public boolean registerSpecies(SpeciesSpec var1);
 
     public boolean registerOrgan(OrganSpec var1);

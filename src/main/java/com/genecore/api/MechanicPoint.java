@@ -27,7 +27,17 @@ public enum MechanicPoint {
     /** Machine processing duration. Context data: machine, baseTime. Value: Integer ticks. */
     MACHINE_PROCESSING("genecore:machine_processing"),
     /** Machine cycle energy cost. Context data: machine, baseEnergy. Value: Integer FE. */
-    MACHINE_ENERGY("genecore:machine_energy");
+    MACHINE_ENERGY("genecore:machine_energy"),
+    /** Unified effect resolution. Context data: species, input, expression, context. Value: EffectResolution. */
+    EFFECT_RESOLUTION("genecore:effect_resolution"),
+    /** Unified appearance resolution. Context data: species, input, expression. Value: ResolvedAppearance. */
+    APPEARANCE_RESOLUTION("genecore:appearance_resolution"),
+    /** Final phenotype resolution. Context data: species, input, expression, resolution, appearance. Value: ResolvedPhenotype. */
+    PHENOTYPE_RESOLUTION("genecore:phenotype_resolution"),
+    /** Ability execution entry. Context data: species, ability, executable. Value: Boolean allowed. */
+    ABILITY_EXECUTION("genecore:ability_execution"),
+    /** Appearance adapter extension hook (client/renderer safe data only). Context data: species, trait. Value: adapter spec. */
+    APPEARANCE_ADAPTATION("genecore:appearance_adaptation");
 
     private final String id;
 

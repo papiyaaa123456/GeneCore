@@ -27,6 +27,52 @@ public final class CombinationGeneRegistry {
                 List.of(GeneCatalog.CRYSTAL, GeneCatalog.ARMOR, GeneCatalog.SPIKE)));
         register(new CombinationGene(TEMPEST_STRIDE,
                 List.of(GeneCatalog.GIANT, GeneCatalog.SWIFT)));
+        com.genecore.foundation.phenotype.PhenotypeContributors.registerBuiltin(
+                "genecore:combinations", 100, CombinationGeneRegistry::combinationContributions);
+    }
+
+    /**
+     * Phenotype contributor translating curated combination ids into the same declarative effect
+     * contribution stream as genes. Growth scaling and juvenile pulse rules stay identical to the
+     * legacy runtime implementation.
+     */
+    private static List<com.genecore.foundation.phenotype.EffectContribution> combinationContributions(
+            com.genecore.foundation.phenotype.PhenotypeContext context) {
+        List<com.genecore.foundation.phenotype.EffectContribution> out = new ArrayList<>();
+        if (context == null || !exists(context.combinationId())) {
+            return out;
+        }
+        String source = "combination:" + context.combinationId();
+        switch (context.combinationId()) {
+            case RADIANT_VEIL -> {
+                if (!context.isJuvenile()) {
+                    out.add(new com.genecore.foundation.phenotype.EffectContribution(source, "mob_effect",
+                            "night_vision", 0.0f, com.genecore.foundation.phenotype.EffectCombineRule.MAX,
+                            0, "pulse", 0));
+                }
+            }
+            case PRISMATIC_SHELL -> {
+                out.add(new com.genecore.foundation.phenotype.EffectContribution(source, "attribute", "armor",
+                        2.0f, com.genecore.foundation.phenotype.EffectCombineRule.ADD, 0, "growth_scaled", 0));
+                out.add(new com.genecore.foundation.phenotype.EffectContribution(source, "attribute",
+                        "armor_toughness", 1.0f, com.genecore.foundation.phenotype.EffectCombineRule.ADD,
+                        0, "growth_scaled", 0));
+                out.add(new com.genecore.foundation.phenotype.EffectContribution(source, "attribute",
+                        "knockback_resistance", 0.10f, com.genecore.foundation.phenotype.EffectCombineRule.ADD,
+                        0, "growth_scaled", 0));
+            }
+            case TEMPEST_STRIDE -> {
+                out.add(new com.genecore.foundation.phenotype.EffectContribution(source, "attribute",
+                        "movement_speed", 0.08f, com.genecore.foundation.phenotype.EffectCombineRule.ADD,
+                        0, "growth_scaled", 0));
+                out.add(new com.genecore.foundation.phenotype.EffectContribution(source, "attribute",
+                        "jump_strength", 0.04f, com.genecore.foundation.phenotype.EffectCombineRule.ADD,
+                        0, "growth_scaled", 0));
+            }
+            default -> {
+            }
+        }
+        return out;
     }
 
     private CombinationGeneRegistry() {

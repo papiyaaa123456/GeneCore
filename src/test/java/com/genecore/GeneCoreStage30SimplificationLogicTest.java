@@ -176,8 +176,8 @@ public final class GeneCoreStage30SimplificationLogicTest {
     private static void langChecks() {
         JsonObject zh = loadLang("assets/genecore/lang/zh_cn.json");
         JsonObject en = loadLang("assets/genecore/lang/en_us.json");
-        eq(846, zh.size(), "zh language key count after Stage 30 cleanup");
-        eq(846, en.size(), "en language key count after Stage 30 cleanup");
+        eq(863, zh.size(), "zh language key count after Stage 30 cleanup");
+        eq(863, en.size(), "en language key count after Stage 30 cleanup");
         eq(keySet(zh), keySet(en), "zh/en language keys stay in parity");
         for (String key : List.of("gene.genecore.format.dominant", "gene.genecore.format.recessive",
                 "growth.genecore.gui.dominant", "growth.genecore.gui.recessive",
@@ -232,7 +232,7 @@ public final class GeneCoreStage30SimplificationLogicTest {
             check(gene.definition() != null, "gene still mirrors into unified registry: " + gene.id());
             check(gene.definition().id().equals(gene.id()), "definition id parity: " + gene.id());
         }
-        eq(48, GeneCatalog.all().size(), "all 48 genes remain usable after cleanup");
+        eq(50, GeneCatalog.all().size(), "all 50 genes remain usable after cleanup");
     }
 
     private static HybridInheritanceLogic.Rolls fixedRolls(double transmissionRoll, double mutationRoll) {

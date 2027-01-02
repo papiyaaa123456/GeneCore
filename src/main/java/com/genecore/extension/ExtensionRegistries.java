@@ -251,5 +251,65 @@ public final class ExtensionRegistries {
         this.scripts.clear();
         this.tags.clear();
     }
+
+    /** Full copy of every registry map, used to roll back a failed addon batch commit. */
+    public record Snapshot(Map<String, Sourced<GeneCategorySpec>> geneCategories,
+            Map<String, Sourced<GeneSpec>> genes,
+            Map<String, Sourced<GeneEffectContribution>> geneContributions,
+            Map<String, Sourced<SpeciesSpec>> species,
+            Map<String, Sourced<OrganSpec>> organs,
+            Map<String, Sourced<ExtensionDataType<?>>> dataTypes,
+            Map<String, Sourced<BehaviorSpec>> behaviors,
+            Map<String, Sourced<InheritanceRuleSpec>> inheritanceRules,
+            Map<String, Sourced<MachineSpec>> machines,
+            Map<String, Sourced<ProcessingRecipeSpec>> recipes,
+            Map<String, Sourced<GuideChapterSpec>> guideChapters,
+            Map<String, Sourced<WorldgenSpec>> worldgen,
+            Map<String, Sourced<ScriptExtensionSpec>> scripts,
+            Map<String, Sourced<Set<String>>> tags) {
+        public Snapshot {
+            geneCategories = Collections.unmodifiableMap(new LinkedHashMap<>(geneCategories));
+            genes = Collections.unmodifiableMap(new LinkedHashMap<>(genes));
+            geneContributions = Collections.unmodifiableMap(new LinkedHashMap<>(geneContributions));
+            species = Collections.unmodifiableMap(new LinkedHashMap<>(species));
+            organs = Collections.unmodifiableMap(new LinkedHashMap<>(organs));
+            dataTypes = Collections.unmodifiableMap(new LinkedHashMap<>(dataTypes));
+            behaviors = Collections.unmodifiableMap(new LinkedHashMap<>(behaviors));
+            inheritanceRules = Collections.unmodifiableMap(new LinkedHashMap<>(inheritanceRules));
+            machines = Collections.unmodifiableMap(new LinkedHashMap<>(machines));
+            recipes = Collections.unmodifiableMap(new LinkedHashMap<>(recipes));
+            guideChapters = Collections.unmodifiableMap(new LinkedHashMap<>(guideChapters));
+            worldgen = Collections.unmodifiableMap(new LinkedHashMap<>(worldgen));
+            scripts = Collections.unmodifiableMap(new LinkedHashMap<>(scripts));
+            tags = Collections.unmodifiableMap(new TreeMap<>(tags));
+        }
+    }
+
+    public Snapshot snapshotState() {
+        return new Snapshot(this.geneCategories, this.genes, this.geneContributions, this.species, this.organs,
+                this.dataTypes, this.behaviors, this.inheritanceRules, this.machines, this.recipes,
+                this.guideChapters, this.worldgen, this.scripts, this.tags);
+    }
+
+    public void restoreState(Snapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        this.clear();
+        this.geneCategories.putAll(snapshot.geneCategories());
+        this.genes.putAll(snapshot.genes());
+        this.geneContributions.putAll(snapshot.geneContributions());
+        this.species.putAll(snapshot.species());
+        this.organs.putAll(snapshot.organs());
+        this.dataTypes.putAll(snapshot.dataTypes());
+        this.behaviors.putAll(snapshot.behaviors());
+        this.inheritanceRules.putAll(snapshot.inheritanceRules());
+        this.machines.putAll(snapshot.machines());
+        this.recipes.putAll(snapshot.recipes());
+        this.guideChapters.putAll(snapshot.guideChapters());
+        this.worldgen.putAll(snapshot.worldgen());
+        this.scripts.putAll(snapshot.scripts());
+        this.tags.putAll(snapshot.tags());
+    }
 }
 

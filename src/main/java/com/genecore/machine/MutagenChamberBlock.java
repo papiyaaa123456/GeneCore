@@ -40,8 +40,14 @@ public class MutagenChamberBlock extends MachineBlock {
         if (animal != null) {
             if (level instanceof ServerLevel server && server.getBlockEntity(pos) instanceof MutagenChamberBlockEntity chamber) {
                 if (chamber.insertLiveAnimal(animal, player)) {
-                    stack.shrink(1);
+                    Stage20Stacks.replaceHeldStack(player, hand, stack, Stage20Stacks.bioContainer(null));
                 }
+            }
+            return ItemInteractionResult.SUCCESS;
+        }
+        if (Stage20Stacks.isEmptyBioContainer(stack) && player.isShiftKeyDown()) {
+            if (level instanceof ServerLevel server && server.getBlockEntity(pos) instanceof MutagenChamberBlockEntity chamber) {
+                chamber.extractLiveTargetToHand(player, hand);
             }
             return ItemInteractionResult.SUCCESS;
         }
@@ -50,12 +56,6 @@ public class MutagenChamberBlock extends MachineBlock {
 
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hitResult) {
-        if (player.isShiftKeyDown()) {
-            if (level instanceof ServerLevel server && server.getBlockEntity(pos) instanceof MutagenChamberBlockEntity chamber) {
-                chamber.releaseLiveTarget(player);
-            }
-            return InteractionResult.sidedSuccess(level.isClientSide);
-        }
         return super.useWithoutItem(state, level, pos, player, hitResult);
     }
 }

@@ -15,6 +15,7 @@ import com.genecore.genecore.GrowthStage;
 import com.genecore.genecore.GrowthSystem;
 
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 
@@ -47,11 +48,23 @@ public final class AnimalDataService {
 
     /** Growth stage id in the foundation naming ({@code JUVENILE}/{@code ADOLESCENT}/{@code ADULT}). */
     public static String stageIdOf(LivingEntity entity) {
-        return GrowthStageId.normalize(GrowthSystem.stageOrAdult(entity).name());
+        return GrowthStageId.normalize(stageOf(entity).name());
     }
 
     public static float growthFactorOf(LivingEntity entity) {
-        return GrowthSystem.stageOrAdult(entity).expressionFactor();
+        return stageOf(entity).expressionFactor();
+    }
+
+    /**
+     * All ageable creatures keep their vanilla age-derived stage, including species without a
+     * GeneCore growth profile (pigs, horses, villagers, ...). Non-ageable living entities are
+     * always treated as adults.
+     */
+    public static GrowthStage stageOf(LivingEntity entity) {
+        if (entity instanceof AgeableMob ageable) {
+            return GrowthStage.fromAge(ageable.getAge());
+        }
+        return GrowthSystem.stageOrAdult(entity);
     }
 
     /**
@@ -71,7 +84,7 @@ public final class AnimalDataService {
 
     /** Expression evaluation input of a live entity (genome, stage, combination, expression version). */
     public static ExpressionInput expressionInput(LivingEntity entity, GeneticProfile profile) {
-        GrowthStage stage = GrowthSystem.stageOrAdult(entity);
+        GrowthStage stage = stageOf(entity);
         return ExpressionInput.of(speciesIdOf(entity), profile.genome(), GrowthStageId.normalize(stage.name()),
                 stage.expressionFactor(), profile.combinationId(), profile.expressionVersion());
     }
@@ -79,7 +92,7 @@ public final class AnimalDataService {
     /** Unified animal record of a live entity with the given individual production state. */
     public static AnimalData toAnimalData(LivingEntity entity, GeneticProfile profile, ProductionState state) {
         ensureIdentity(entity, profile);
-        GrowthStage stage = GrowthSystem.stageOrAdult(entity);
+        GrowthStage stage = stageOf(entity);
         String stageId = GrowthStageId.normalize(stage.name());
         return AnimalData.ofWithTraits(FoundationVersion.ANIMAL_DATA_SCHEMA, profile.individualId(),
                 speciesIdOf(entity), profile.genome(), stageId, stage.expressionFactor(),

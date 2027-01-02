@@ -107,6 +107,10 @@ final class BuiltinProteins {
                 "tail_club", ""));
         ProteinRegistry.register(ProteinDefinition.internal("impact_cushion_protein", GeneIds.IMPACT_CUSHION,
                 "", "fall_cushion"));
+        ProteinRegistry.register(ProteinDefinition.internal("photosynthetic_light_protein", GeneIds.PHOTOSYNTHESIS,
+                "photosynthetic_gland", "photosynthesis"));
+        ProteinRegistry.register(ProteinDefinition.internal("water_fixation_protein", GeneIds.WATER_FIXATION,
+                "water_fixation_gland", "water_fixation"));
         ProteinRegistry.register(ProteinDefinition.internal("venom_fang_protein", GeneIds.VENOM_FANG,
                 "venom_fang", "venom_bite"));
 
@@ -137,5 +141,7 @@ final class BuiltinProteins {
                 "minecraft:gunpowder"));
         ProteinRegistry.register(ProteinDefinition.industrial("ferritin_binding_protein",
                 GeneIds.MINERAL_BIOACCUMULATION, "minecraft:iron_nugget"));
+        ProteinRegistry.register(ProteinDefinition.industrial("photosynthetic_biomass_complex",
+                GeneIds.PHOTOSYNTHESIS, "genecore:bio_mass"));
     }
 }

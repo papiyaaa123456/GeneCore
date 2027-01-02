@@ -72,6 +72,31 @@ public final class EmbryoEditorPreview {
         public boolean hasCombination() {
             return !this.combinationId.isBlank();
         }
+
+        /** Unified phenotype resolved through the exact same pipeline as living entities. */
+        public com.genecore.foundation.phenotype.ResolvedPhenotype phenotype() {
+            return this.profile == null ? null : this.profile.resolvedPhenotype();
+        }
+
+        public com.genecore.foundation.phenotype.ResolvedAppearance appearance() {
+            com.genecore.foundation.phenotype.ResolvedPhenotype p = phenotype();
+            return p == null ? null : p.appearance();
+        }
+
+        public List<com.genecore.foundation.phenotype.ResolvedAttributeEffect> attributeEffects() {
+            com.genecore.foundation.phenotype.ResolvedPhenotype p = phenotype();
+            return p == null ? List.of() : p.attributes();
+        }
+
+        public List<com.genecore.foundation.phenotype.ResolvedMobEffect> mobEffects() {
+            com.genecore.foundation.phenotype.ResolvedPhenotype p = phenotype();
+            return p == null ? List.of() : p.mobEffects();
+        }
+
+        public List<com.genecore.foundation.phenotype.ResolvedAbility> abilities() {
+            com.genecore.foundation.phenotype.ResolvedPhenotype p = phenotype();
+            return p == null ? List.of() : p.resolvedAbilities();
+        }
     }
 
     private EmbryoEditorPreview() {
@@ -160,9 +185,12 @@ public final class EmbryoEditorPreview {
         CombinationEngine.apply(profile, CombinationEngine.SOURCE_GENE_EDITING);
         ExpressionInput input = new ExpressionInput(species, profile.genome(), ExpressionInput.DEFAULT_STAGE,
                 1.0f, profile.combinationId(), profile.expressionVersion());
-        // Deterministic preview using the same unified expression rules as living creatures.
+        // Deterministic preview using the same unified expression + phenotype pipeline as living creatures.
         ExpressionResult evaluated = ExpressionService.evaluate(input);
+        com.genecore.foundation.phenotype.ResolvedPhenotype phenotype =
+                com.genecore.foundation.phenotype.PhenotypeResolver.resolve(input, evaluated);
         profile.updateActiveStates(evaluated.activeGenes());
+        profile.setResolvedPhenotype(phenotype);
         profile.forceRefresh = false;
 
         Set<String> active = new LinkedHashSet<>(evaluated.activeGenes());

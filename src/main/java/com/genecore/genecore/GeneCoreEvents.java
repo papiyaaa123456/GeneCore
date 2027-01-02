@@ -1,32 +1,16 @@
 package com.genecore.genecore;
 
-import com.genecore.items.GeneCoreStacks;
+import java.util.HashMap;
+import java.util.Map;
+
 import com.genecore.entities.OriginalSpeciesData;
 import com.genecore.registry.ModAttachments;
 
-import net.minecraft.ChatFormatting;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
-import net.minecraft.world.effect.MobEffectInstance;
-import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.AgeableMob;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.animal.Cow;
-import net.minecraft.world.entity.animal.Sheep;
-import net.minecraft.world.entity.item.ItemEntity;
-import net.minecraft.world.entity.npc.AbstractVillager;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.item.ShearsItem;
-import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.living.BabyEntitySpawnEvent;
@@ -35,12 +19,9 @@ import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.tick.EntityTickEvent;
 
 /**
- * Game bus listeners tying the genetic system into vanilla entities. All gene behaviour is generic
- * (keyed by gene id) so it works on any living entity, never on a hardcoded species.
- *
- * <p>v1.0 P2: natural mutation on world spawn (FinalizeSpawnEvent) was removed together with the
- * natural mutation spawning system. Mod animals use vanilla AI and vanilla spawning rules. Research,
- * codex and quest bookkeeping were removed in favour of the tutorial book.</p>
+ * Game bus listeners. Stage 02: every listener is a thin event router into the single
+ * {@link AbilityExecutionSystem}; it contains no species checks, no gene-id branches and no
+ * gameplay ability code. Abilities are resolved exclusively from the cached ResolvedPhenotype.
  */
 public final class GeneCoreEvents {
     private GeneCoreEvents() {
@@ -64,10 +45,8 @@ public final class GeneCoreEvents {
         }
         GeneticProfile profile = living.getData(ModAttachments.GENETIC_PROFILE.get());
         if (!profile.isEmpty()) {
+            // ExpressionEngine.tick updates the profile tick counter and invokes AbilityExecutionSystem.tick.
             ExpressionEngine.tick(living, profile);
-            if (living.level() instanceof ServerLevel serverLevel) {
-                MutantVariantEffects.tick(living, profile, serverLevel);
-            }
         }
     }
 
@@ -116,28 +95,25 @@ public final class GeneCoreEvents {
         }
         child.setData(ModAttachments.GENETIC_PROFILE.get(), childProfile);
         ExpressionEngine.refresh(child, childProfile, false);
-        Player player = event.getCausedByPlayer();
-        if (player != null) {
-            player.displayClientMessage(Component.translatable("message.genecore.breeding.inherited",
-                    child.getDisplayName(), GeneCoreStacks.geneList(childProfile.allGeneIds())).withStyle(ChatFormatting.GRAY), false);
+        Map<String, Object> shared = new HashMap<>();
+        shared.put("shared", shared);
+        if (pa != null && !pa.isEmpty()) {
+            AbilityExecutionSystem.handleEvent("offspring_born", parentA, pa, event, shared);
+        }
+        if (pb != null && !pb.isEmpty()) {
+            AbilityExecutionSystem.handleEvent("offspring_born", parentB, pb, event, shared);
         }
     }
 
-    /** Interaction-driven genes: milking, shearing and trading. */
+    /** Interaction-driven abilities (milk / wool / trade) are executed by the unified dispatcher. */
     @SubscribeEvent
     public static void onEntityInteract(PlayerInteractEvent.EntityInteract event) {
-        Level level = event.getLevel();
-        if (level.isClientSide()) {
+        if (event.getLevel().isClientSide()) {
             return;
         }
-        Entity target = event.getTarget();
-        if (!(target instanceof LivingEntity living)) {
+        if (!(event.getTarget() instanceof LivingEntity living)) {
             return;
         }
-        Player player = event.getEntity();
-        InteractionHand hand = event.getHand();
-        ItemStack stack = event.getItemStack();
-
         if (!living.hasData(ModAttachments.GENETIC_PROFILE.get())) {
             return;
         }
@@ -145,86 +121,45 @@ public final class GeneCoreEvents {
         if (profile.isEmpty()) {
             return;
         }
-
-        // 1) milking with an empty bucket (cow_milk gene)
-        if (stack.is(Items.BUCKET) && profile.isFunctionActive(GeneCatalog.COW_MILK) && !(living instanceof Cow)
-                && !player.getCooldowns().isOnCooldown(Items.BUCKET)) {
-            if (living instanceof AgeableMob ageable && ageable.isBaby()) {
-                return;
-            }
-            level.playSound(null, living.blockPosition(), SoundEvents.COW_MILK, SoundSource.NEUTRAL, 1.0F, 1.0F);
-            if (!player.getAbilities().instabuild) {
-                ItemStack milk = new ItemStack(Items.MILK_BUCKET);
-                if (stack.getCount() == 1) {
-                    player.setItemInHand(hand, milk);
-                } else {
-                    stack.shrink(1);
-                    if (!player.getInventory().add(milk)) {
-                        player.drop(milk, false);
-                    }
-                }
-            }
-            player.getCooldowns().addCooldown(Items.BUCKET, 20);
-            event.setCanceled(true);
-            event.setCancellationResult(InteractionResult.SUCCESS);
-            return;
-        }
-
-        // 2) shearing with shears (sheep_wool gene)
-        if (stack.getItem() instanceof ShearsItem && profile.isFunctionActive(GeneCatalog.SHEEP_WOOL) && !(living instanceof Sheep)
-                && !player.getCooldowns().isOnCooldown(Items.SHEARS)) {
-            if (living instanceof AgeableMob ageable && ageable.isBaby()) {
-                return;
-            }
-            RandomSource random = level.getRandom();
-            int count = 1 + random.nextInt(3);
-            ItemEntity drop = new ItemEntity(level, living.getX(), living.getY() + 0.4, living.getZ(),
-                    new ItemStack(Items.WHITE_WOOL, count));
-            drop.setDeltaMovement((random.nextDouble() - 0.5) * 0.15, 0.15, (random.nextDouble() - 0.5) * 0.15);
-            drop.setDefaultPickUpDelay();
-            level.addFreshEntity(drop);
-            stack.hurtAndBreak(1, player, hand == InteractionHand.MAIN_HAND
-                    ? net.minecraft.world.entity.EquipmentSlot.MAINHAND : net.minecraft.world.entity.EquipmentSlot.OFFHAND);
-            level.playSound(null, living.blockPosition(), SoundEvents.SHEEP_SHEAR, SoundSource.NEUTRAL, 1.0F, 1.0F);
-            player.getCooldowns().addCooldown(Items.SHEARS, 60);
-            event.setCanceled(true);
-            event.setCancellationResult(InteractionResult.SUCCESS);
-            return;
-        }
-
-        // 3) trading with an empty hand (villager_trade gene)
-        if (stack.isEmpty() && !player.isShiftKeyDown() && profile.isFunctionActive(GeneCatalog.VILLAGER_TRADE)
-                && !(living instanceof AbstractVillager) && !(living instanceof Player)) {
-            if (living instanceof AgeableMob ageable && ageable.isBaby()) {
-                return;
-            }
-            HybridMerchant merchant = new HybridMerchant(living);
-            merchant.openTradingScreen(player, Component.translatable("container.genecore.trade", living.getDisplayName()), 1);
-            event.setCanceled(true);
-            event.setCancellationResult(InteractionResult.SUCCESS);
-        }
+        Player player = event.getEntity();
+        InteractionHand hand = event.getHand();
+        Map<String, Object> data = new HashMap<>();
+        data.put("player", player);
+        data.put("hand", hand);
+        AbilityExecutionSystem.handleEvent("player_interact", living, profile, event, data);
     }
 
-    /** Toxic spines mutation: attackers are poisoned. */
+    /**
+     * Incoming damage event: damage reactions run on the victim, then on-hit abilities run on a
+     * living attacker. Both always resolve through ResolvedPhenotype -> AbilityExecutionSystem.
+     */
     @SubscribeEvent
     public static void onIncomingDamage(LivingIncomingDamageEvent event) {
         LivingEntity entity = event.getEntity();
         if (entity.level().isClientSide()) {
             return;
         }
-        if (!entity.hasData(ModAttachments.GENETIC_PROFILE.get())) {
-            return;
-        }
-        GeneticProfile profile = entity.getData(ModAttachments.GENETIC_PROFILE.get());
-        if (profile.isFunctionActive(GeneCatalog.TOXIC_SPINES)) {
-            Entity source = event.getSource().getEntity();
-            if (source instanceof LivingEntity attacker && attacker != entity
-                    && !(attacker instanceof Player player && player.getAbilities().instabuild)) {
-                attacker.addEffect(new MobEffectInstance(MobEffects.POISON, 80, 0, true, true));
+        if (entity.hasData(ModAttachments.GENETIC_PROFILE.get())) {
+            GeneticProfile profile = entity.getData(ModAttachments.GENETIC_PROFILE.get());
+            if (!profile.isEmpty()) {
+                AbilityExecutionSystem.handleEvent("incoming_damage", entity, profile, event, Map.of());
             }
         }
-        if (entity.level() instanceof ServerLevel serverLevel) {
-            MutantVariantEffects.reflectMeleeDamage(entity, profile, event, serverLevel);
+        if (!event.isCanceled() && event.getSource().getEntity() instanceof LivingEntity attacker
+                && attacker != entity && attacker.hasData(ModAttachments.GENETIC_PROFILE.get())) {
+            GeneticProfile attackerProfile = attacker.getData(ModAttachments.GENETIC_PROFILE.get());
+            if (!attackerProfile.isEmpty()) {
+                AbilityExecutionSystem.handleEvent("attack_landed", attacker, attackerProfile, event, Map.of());
+            }
         }
+    }
+
+    /**
+     * Compatibility helper retained for API 1.x callers; the live listeners above no longer call
+     * it directly. It delegates to the unified hook-aware check.
+     */
+    @Deprecated
+    public static boolean canExecuteLegacy(LivingEntity entity, GeneticProfile profile, String abilityId) {
+        return PhenotypeRuntime.canExecute(entity, profile, abilityId);
     }
 }

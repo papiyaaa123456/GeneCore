@@ -288,17 +288,25 @@ public final class GeneCoreStage32NativeSpeciesLogicTest {
                         && engine.contains("instanceof FrostCrystalSheepEntity"),
                 "variant classification recognizes native entity classes");
         String effects = read("src/main/java/com/genecore/genecore/MutantVariantEffects.java");
-        check(effects.contains("instanceof LuminousChickenEntity") && effects.contains("instanceof FrostCrystalSheepEntity")
-                        && effects.contains("instanceof ThornCowEntity"),
-                "variant abilities cover native species entities and legacy vanilla hosts");
+        check(effects.contains("AbilityExecutionSystem")
+                        && !effects.contains("instanceof LuminousChickenEntity")
+                        && !effects.contains("instanceof FrostCrystalSheepEntity")
+                        && !effects.contains("instanceof ThornCowEntity"),
+                "Stage 02 variant abilities are generic through AbilityExecutionSystem (no species hardcode)");
         String client = read("src/main/java/com/genecore/client/ClientSetup.java");
         check(client.contains("ModEntities.LUMINOUS_CHICKEN.get(), MutantChickenRenderer::new")
                         && client.contains("ModEntities.THORN_COW.get(), MutantCowRenderer::new")
                         && client.contains("ModEntities.FROST_CRYSTAL_SHEEP.get(), MutantSheepRenderer::new"),
                 "native species register their dedicated species renderers");
         String appearance = read("src/main/java/com/genecore/genecore/MobAppearance.java");
-        check(appearance.contains("entity instanceof Cow") && appearance.contains("entity instanceof Sheep"),
-                "ice/cow/sheep aspect palettes apply to native subclasses");
+        check(appearance.contains("PhenotypeRuntime.of(entity, profile)") && !appearance.contains("entity instanceof Cow")
+                        && !appearance.contains("entity instanceof Sheep"),
+                "MobAppearance consumes resolved phenotype instead of per-species branches");
+        String adapters = read("src/main/java/com/genecore/foundation/phenotype/AppearanceAdapterRegistry.java");
+        check(adapters.contains("new SpeciesAppearanceAdapterSpec(\"minecraft:cow\"")
+                        && adapters.contains("new SpeciesAppearanceAdapterSpec(\"minecraft:sheep\"")
+                        && adapters.contains("skin.plumed_cow") && adapters.contains("skin.feathered_sheep"),
+                "cow/sheep aspect palettes and derived layers live in species appearance adapters");
         String genes = read("src/main/java/com/genecore/genecore/GeneCatalog.java");
         check(genes.contains("SPECIES_LUMINOUS_CHICKEN = \"genecore:luminous_chicken\"")
                         && genes.contains("SPECIES_THORN_COW = \"genecore:thorn_cow\"")

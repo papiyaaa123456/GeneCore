@@ -17,7 +17,6 @@ import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
-
 /**
  * Mutable genetic profile attached to a living entity. Stored server side, synchronised to clients
  * for rendering layers and serialised to NBT through {@link #CODEC}.
@@ -69,15 +68,20 @@ public final class GeneticProfile {
                 buf.writeVarInt(profile.schemaVersion);
                 // Stage 20 individual traits (organ states removed in v1.0 P2).
                 buf.writeUtf(profile.personality, 32);
+                // Stage 01: server-authoritative resolved phenotype synchronized as one immutable object.
+                buf.writeBoolean(profile.resolvedPhenotype != null);
+                if (profile.resolvedPhenotype != null) {
+                    com.genecore.foundation.phenotype.PhenotypeWireCodec.encode(buf, profile.resolvedPhenotype);
+                }
             },
             buf -> {
-                int n = buf.readVarInt();
+                int n = readStreamCount(buf, 4096, "genes");
                 List<GeneInstance> genes = new ArrayList<>(n);
                 for (int i = 0; i < n; i++) {
                     genes.add(new GeneInstance(buf.readUtf(), buf.readBoolean()));
                 }
                 int mutations = buf.readVarInt();
-                int mapSize = Math.min(buf.readVarInt(), 64);
+                int mapSize = readStreamCount(buf, 64, "mutation_sources");
                 Map<String, String> sources = new LinkedHashMap<>();
                 for (int i = 0; i < mapSize; i++) {
                     sources.put(buf.readUtf(128), buf.readUtf(64));
@@ -89,8 +93,12 @@ public final class GeneticProfile {
                 int expressionVersion = buf.readVarInt();
                 int schemaVersion = buf.readVarInt();
                 String personality = buf.readUtf(32);
-                return new GeneticProfile(genes, mutations, sources, lastGene, comboId, comboSource,
+                GeneticProfile decoded = new GeneticProfile(genes, mutations, sources, lastGene, comboId, comboSource,
                         schemaVersion, individualId, expressionVersion, personality);
+                if (buf.readBoolean()) {
+                    decoded.resolvedPhenotype = com.genecore.foundation.phenotype.PhenotypeWireCodec.decode(buf);
+                }
+                return decoded;
             });
 
     private final List<GeneInstance> genes;
@@ -114,6 +122,27 @@ public final class GeneticProfile {
     /** Transient runtime counters (not serialised). */
     public transient int tickCounter;
     public transient boolean forceRefresh = true;
+    /** Stage 02: transient per-entity ability cooldown/last-run state (never serialised). */
+    private transient final com.genecore.foundation.ability.AbilityRuntimeState abilityRuntime =
+            new com.genecore.foundation.ability.AbilityRuntimeState();
+
+    public com.genecore.foundation.ability.AbilityRuntimeState abilityRuntime() {
+        return this.abilityRuntime;
+    }
+    /** Stage 01: last resolved phenotype (server computed, client received through STREAM_CODEC). */
+    private transient com.genecore.foundation.phenotype.ResolvedPhenotype resolvedPhenotype;
+
+    public com.genecore.foundation.phenotype.ResolvedPhenotype resolvedPhenotype() {
+        return this.resolvedPhenotype;
+    }
+
+    public void setResolvedPhenotype(com.genecore.foundation.phenotype.ResolvedPhenotype phenotype) {
+        this.resolvedPhenotype = phenotype;
+    }
+
+    public com.genecore.foundation.phenotype.ResolvedAppearance resolvedAppearance() {
+        return this.resolvedPhenotype == null ? null : this.resolvedPhenotype.appearance();
+    }
 
     public GeneticProfile() {
         this(new ArrayList<>(), 0);
@@ -497,6 +526,7 @@ public final class GeneticProfile {
         copy.individualId = this.individualId;
         copy.expressionVersion = this.expressionVersion;
         copy.personality = this.personality;
+        copy.resolvedPhenotype = this.resolvedPhenotype;
         return copy;
     }
 
@@ -506,5 +536,14 @@ public final class GeneticProfile {
         List<String> sorted = new ArrayList<>(ids);
         Collections.sort(sorted);
         return String.join(",", sorted);
+    }
+
+    private static int readStreamCount(FriendlyByteBuf buf, int max, String field) {
+        int n = buf.readVarInt();
+        if (n < 0 || n > max) {
+            throw new io.netty.handler.codec.DecoderException(
+                    "GeneticProfile payload " + field + " count out of bounds: " + n + " (max " + max + ")");
+        }
+        return n;
     }
 }

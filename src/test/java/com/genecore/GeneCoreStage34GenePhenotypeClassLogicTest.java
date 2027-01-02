@@ -171,29 +171,37 @@ public final class GeneCoreStage34GenePhenotypeClassLogicTest {
 
     private static void appearanceGateChecks() {
         String appearance = read("src/main/java/com/genecore/genecore/MobAppearance.java");
-        check(appearance.contains("isAppearanceActive(GeneCatalog.CRYSTAL)")
-                        && appearance.contains("isAppearanceActive(GeneCatalog.CHICKEN_FEATHER)"),
-                "MobAppearance must read only appearance-active genes");
+        check(appearance.contains("PhenotypeRuntime.of(entity, profile)")
+                        && appearance.contains("ResolvedAppearance a = phenotype.appearance()")
+                        && !appearance.contains("isAppearanceActive(GeneCatalog.")
+                        && !appearance.contains("GeneCatalog."),
+                "MobAppearance must consume resolved appearance instead of per-gene checks");
         for (String forbidden : List.of("HORSE_SPEED", "HORSE_JUMP", "COW_MILK",
                 "HARDY_CONSTITUTION", "HYPER_METABOLISM")) {
             check(!appearance.contains(forbidden),
                     "function-only gene must not affect MobAppearance/model preview: " + forbidden);
         }
         String textures = read("src/main/java/com/genecore/client/CreatureTextures.java");
-        check(textures.contains("isAppearanceActive("), "creature skin selection must use appearance gate");
+        check(textures.contains("ResolvedAppearance appearance = PhenotypeRuntime.of(entity, profile).appearance()")
+                        && textures.contains("appearance.skinTexture()"),
+                "creature skin selection must consume resolved appearance");
         for (String forbidden : List.of("HORSE_SPEED", "COW_MILK", "SWIFT_MANE_SHEEP", "DAIRY_CHICKEN")) {
             check(!textures.contains(forbidden),
                     "function-only gene skin override must be removed: " + forbidden);
         }
         String overlay = read("src/main/java/com/genecore/client/GeneOverlayLayer.java");
-        check(overlay.contains("isAppearanceActive("), "render overlay must use appearance gate");
+        check(overlay.contains("for (ResolvedAppearanceLayer layer : appearance.layers())")
+                        && !overlay.contains("isAppearanceActive("),
+                "render overlay must consume resolved appearance layers");
         check(!overlay.contains("profile.isActive("), "render overlay must not bypass classification");
         String profile = read("src/main/java/com/genecore/genecore/GeneticProfile.java");
-        check(profile.contains("isAppearanceActive(String geneId)") && profile.contains("definition.changesAppearance()"),
-                "profile must expose appearance-scope active helper");
+        check(profile.contains("isAppearanceActive(String geneId)") && profile.contains("definition.changesAppearance()")
+                        && profile.contains("isFunctionActive(String geneId)"),
+                "profile must expose appearance/function active helpers for legacy callers");
         String preview = read("src/main/java/com/genecore/genecore/EmbryoEditorPreview.java");
-        check(preview.contains("profile.updateActiveStates(evaluated.activeGenes())"),
-                "embryo preview keeps expression actives while renderers gate appearance");
+        check(preview.contains("profile.updateActiveStates(evaluated.activeGenes())")
+                        && preview.contains("PhenotypeResolver.resolve(input, evaluated)"),
+                "embryo preview keeps expression actives and resolves the unified phenotype");
     }
 
     private static void functionGateChecks() {
@@ -207,16 +215,18 @@ public final class GeneCoreStage34GenePhenotypeClassLogicTest {
         check(profile.contains("isFunctionActive(String geneId)") && profile.contains("definition.changesFunction()"),
                 "profile must expose function-scope active helper");
         String engine = read("src/main/java/com/genecore/genecore/ExpressionEngine.java");
-        check(engine.contains("profile.isFunctionActive(GeneCatalog."),
-                "attribute/effect/production checks must use function gate");
-        check(!engine.contains("profile.isActive(GeneCatalog."),
-                "ExpressionEngine must not bypass function gate for gene effects");
+        check(engine.contains("PhenotypeResolver.resolve(input, result)")
+                        && engine.contains("profile.setResolvedPhenotype(phenotype)")
+                        && engine.contains("AttributeEffectExecutor.apply(entity, phenotype, previous)"),
+                "ExpressionEngine must resolve and execute the unified phenotype");
+        check(!engine.contains("profile.isActive(GeneCatalog.") && !engine.contains("profile.isFunctionActive(GeneCatalog."),
+                "ExpressionEngine must not bypass the resolved phenotype with per-gene checks");
         String events = read("src/main/java/com/genecore/genecore/GeneCoreEvents.java");
-        check(!events.contains("profile.isActive(") && events.contains("profile.isFunctionActive("),
-                "interaction abilities/production must use function gate");
+        check(!events.contains("profile.isActive(") && events.contains("PhenotypeRuntime.canExecute("),
+                "interaction abilities/production must use resolved phenotype abilities");
         String variants = read("src/main/java/com/genecore/genecore/MutantVariantEffects.java");
-        check(!variants.contains("profile.isActive(") && variants.contains("profile.isFunctionActive("),
-                "mutant functional effects must use function gate");
+        check(!variants.contains("profile.isActive(") && variants.contains("PhenotypeRuntime.canExecute("),
+                "mutant functional effects must use resolved phenotype abilities");
     }
 
     private static void languageChecks() {
@@ -230,10 +240,10 @@ public final class GeneCoreStage34GenePhenotypeClassLogicTest {
                     "classification language key in both files: " + key);
         }
         check(zhText.contains("\"只改变外貌\"") && zhText.contains("\"只改变功能\"")
-                        && zhText.contains("\"两者都改变\""),
+                        && zhText.contains("\"改变外观与功能\""),
                 "Chinese tooltip labels match the three phenotype classes");
         check(enText.contains("Appearance only") && enText.contains("Function only")
-                        && enText.contains("Both appearance and function"),
+                        && enText.contains("Appearance and function"),
                 "English tooltip labels match the three phenotype classes");
     }
 }

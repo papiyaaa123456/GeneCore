@@ -116,8 +116,8 @@ public final class GeneCoreStage35EmbryoJuvenileLogicTest {
     private static void languageChecks() {
         JsonObject zh = lang("zh_cn.json");
         JsonObject en = lang("en_us.json");
-        eq(846, zh.size(), "zh language key count after chamber-only embryo hatching");
-        eq(846, en.size(), "en language key count after chamber-only embryo hatching");
+        eq(863, zh.size(), "zh language key count after chamber-only embryo hatching");
+        eq(863, en.size(), "en language key count after chamber-only embryo hatching");
         check(zh.has("message.genecore.embryo.use_chamber") && en.has("message.genecore.embryo.use_chamber"),
                 "chamber-only embryo message exists in both languages");
         check(zh.get("tooltip.genecore.embryo.hatch").getAsString().contains("胚胎培养仓")
