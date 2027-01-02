@@ -50,6 +50,23 @@ public final class SampleExtractionLogic {
             Collection<String> baseOutputGeneIds) {
         Set<String> natural = naturalGeneIds(speciesId);
         Set<String> base = normalizedIds(baseOutputGeneIds);
+        String safeSpecies = speciesId == null ? "" : speciesId;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("mode", "extra");
+        data.put("species", safeSpecies);
+        data.put("storedGenes", storedGenes == null ? List.of() : List.copyOf(storedGenes));
+        data.put("baseGenes", List.copyOf(base));
+        java.util.function.Supplier<List<String>> original = () -> computeExtraGeneIds(storedGenes, natural, base);
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.SAMPLE_EXTRACTION, safeSpecies, data,
+                original::get);
+        if (outcome.failed() || outcome.cancelled()) {
+            return List.of();
+        }
+        return normalizeCollection(outcome.value(), original.get());
+    }
+
+    private static List<String> computeExtraGeneIds(Collection<String> storedGenes, Set<String> natural,
+            Set<String> base) {
         Set<String> seen = new LinkedHashSet<>();
         List<String> out = new ArrayList<>();
         if (storedGenes != null) {
@@ -65,19 +82,7 @@ public final class SampleExtractionLogic {
                 out.add(id);
             }
         }
-        List<String> result = List.copyOf(out);
-        String safeSpecies = speciesId == null ? "" : speciesId;
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("mode", "extra");
-        data.put("species", safeSpecies);
-        data.put("storedGenes", storedGenes == null ? List.of() : List.copyOf(storedGenes));
-        data.put("baseGenes", List.copyOf(base));
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.SAMPLE_EXTRACTION, safeSpecies, data,
-                result);
-        if (outcome.cancelled()) {
-            return List.of();
-        }
-        return normalizeCollection(outcome.value(), result);
+        return List.copyOf(out);
     }
 
     /**
@@ -86,6 +91,22 @@ public final class SampleExtractionLogic {
      */
     public static Set<String> guaranteedGeneIds(String speciesId, Collection<String> storedGenes) {
         Set<String> natural = naturalGeneIds(speciesId);
+        String safeSpecies = speciesId == null ? "" : speciesId;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("mode", "guaranteed");
+        data.put("species", safeSpecies);
+        data.put("storedGenes", storedGenes == null ? List.of() : List.copyOf(storedGenes));
+        java.util.function.Supplier<Set<String>> original = () -> computeGuaranteedGeneIds(storedGenes, natural);
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.SAMPLE_EXTRACTION, safeSpecies, data,
+                original::get);
+        if (outcome.failed() || outcome.cancelled()) {
+            return Set.of();
+        }
+        Set<String> fallback = original.get();
+        return Set.copyOf(normalizeCollection(outcome.value(), List.copyOf(fallback)));
+    }
+
+    private static Set<String> computeGuaranteedGeneIds(Collection<String> storedGenes, Set<String> natural) {
         Set<String> out = new LinkedHashSet<>();
         if (storedGenes != null) {
             for (String raw : storedGenes) {
@@ -95,19 +116,7 @@ public final class SampleExtractionLogic {
                 }
             }
         }
-        Set<String> result = Collections.unmodifiableSet(out);
-        String safeSpecies = speciesId == null ? "" : speciesId;
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("mode", "guaranteed");
-        data.put("species", safeSpecies);
-        data.put("storedGenes", storedGenes == null ? List.of() : List.copyOf(storedGenes));
-        data.put("baseGenes", List.copyOf(out));
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.SAMPLE_EXTRACTION, safeSpecies, data,
-                result);
-        if (outcome.cancelled()) {
-            return Set.of();
-        }
-        return Set.copyOf(normalizeCollection(outcome.value(), List.copyOf(out)));
+        return Collections.unmodifiableSet(out);
     }
 
     private static List<String> normalizeCollection(Object value, List<String> fallback) {

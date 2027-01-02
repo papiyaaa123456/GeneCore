@@ -65,12 +65,29 @@ public final class ExpressionService {
         Objects.requireNonNull(input, "input");
         // Touch the registry so the built-in fixed gene library is bootstrapped on first use.
         GeneRegistry.size();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("species", input.speciesId());
+        data.put("stage", input.growthStage());
+        final ExpressionResult[] cached = new ExpressionResult[1];
+        java.util.function.Supplier<ExpressionResult> original = () -> {
+            if (cached[0] == null) {
+                cached[0] = computeDefault(input);
+            }
+            return cached[0];
+        };
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.GENE_EXPRESSION, input.speciesId(), data,
+                () -> original.get());
+        if (outcome.failed() || outcome.cancelled()) {
+            return buildResult(input, Set.of(), List.of(), Set.of());
+        }
+        return outcome.value() instanceof ExpressionResult replaced ? replaced : original.get();
+    }
 
+    private static ExpressionResult computeDefault(ExpressionInput input) {
         Genome genome = input.genome();
         Set<String> active = new LinkedHashSet<>();
         List<GeneAllele> activeAlleles = new ArrayList<>();
         Set<String> suppressed = new LinkedHashSet<>();
-
         for (GeneAllele allele : genome.alleles()) {
             GeneDefinition definition = GeneRegistry.get(allele.geneId());
             if (definition == null) {
@@ -84,17 +101,7 @@ public final class ExpressionService {
                 activeAlleles.add(allele);
             }
         }
-        ExpressionResult base = buildResult(input, active, activeAlleles, suppressed);
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("species", input.speciesId());
-        data.put("stage", input.growthStage());
-        data.put("activeGenes", List.copyOf(active));
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.GENE_EXPRESSION, input.speciesId(), data,
-                base);
-        if (outcome.cancelled()) {
-            return buildResult(input, Set.of(), List.of(), Set.of());
-        }
-        return outcome.value() instanceof ExpressionResult replaced ? replaced : base;
+        return buildResult(input, active, activeAlleles, suppressed);
     }
 
     /**

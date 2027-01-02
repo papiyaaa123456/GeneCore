@@ -76,54 +76,73 @@ public final class PhenotypeResolver {
                 safeInput.speciesId(), safeInput.growthStage(), safeInput.growthFactor(), safeInput.combinationId(),
                 safeInput.expressionVersion(), geneVersion, effectVersion, combinerVersion, contributorVersion,
                 abilityVersion, mechanicVersion);
-        EffectResolution resolution = cache.getEffect(effectKey);
-        if (resolution == null) {
-            resolution = computeEffectResolution(safeInput, safeExpression);
-            EFFECT_LAYER_RESOLUTIONS.incrementAndGet();
-            cache.putEffect(effectKey, resolution);
-        }
         PhenotypeCache.AppearanceKey appearanceKey = new PhenotypeCache.AppearanceKey(safeInput.speciesId(),
                 safeInput.growthStage(), safeInput.growthFactor(), safeExpression.appearance().orderedTraits(),
                 traitVersion, adapterVersion, mechanicVersion);
-        ResolvedAppearance appearance = cache.getAppearance(appearanceKey);
-        if (appearance == null) {
-            appearance = computeAppearanceResolution(safeInput, safeExpression);
-            APPEARANCE_LAYER_RESOLUTIONS.incrementAndGet();
-            cache.putAppearance(appearanceKey, appearance);
-        }
-        List<PhenotypeDiagnostic> diagnostics = new ArrayList<>();
-        diagnostics.addAll(resolution.diagnostics());
-        diagnostics.addAll(appearance.diagnostics());
-        ResolvedPhenotype base = new ResolvedPhenotype(PhenotypeVersions.PHENOTYPE_SCHEMA,
-                RESOLUTION_SEQUENCE.incrementAndGet(), safeExpression.inputFingerprint(),
-                safeExpression.expressionVersion(), safeInput.speciesId(), safeInput.growthStage(),
-                safeInput.growthFactor(), safeInput.combinationId(), safeExpression.activeGenes(),
-                safeExpression.suppressedGenes(), resolution.attributes(), resolution.mobEffects(),
-                resolution.abilities(), EffectResolver.abilityIds(resolution), resolution.metabolism(),
-                safeExpression.productionCapabilities(), safeExpression.environmentNeeds(),
-                safeExpression.proteins(), appearance, resolution.customEffects(), diagnostics);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("species", safeInput.speciesId());
         data.put("input", safeInput);
         data.put("expression", safeExpression);
-        data.put("resolution", resolution);
-        data.put("appearance", appearance);
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.PHENOTYPE_RESOLUTION,
-                safeInput.speciesId(), data, base);
-        ResolvedPhenotype finalResult = base;
-        if (outcome.cancelled()) {
-            finalResult = new ResolvedPhenotype(PhenotypeVersions.PHENOTYPE_SCHEMA, base.resolutionId(),
-                    base.genomeFingerprint(), base.expressionVersion(), base.speciesId(), base.growthStage(),
-                    base.growthFactor(), base.combinationId(), java.util.Set.of(), List.of(), List.of(), List.of(),
-                    List.of(), List.of(), com.genecore.foundation.biology.MetabolismProfile.BASE, List.of(),
-                    List.of(), List.of(), AppearanceResolver.resolve(ExpressionResult.empty(), safeInput), List.of(),
-                    List.of(new PhenotypeDiagnostic("MECHANIC_CANCELLED", "phenotype",
-                            "default phenotype resolution was cancelled by an extension hook", "extension")));
+        final ResolvedPhenotype[] baseHolder = new ResolvedPhenotype[1];
+        java.util.function.Supplier<ResolvedPhenotype> original = () -> {
+            if (baseHolder[0] != null) {
+                return baseHolder[0];
+            }
+            EffectResolution resolution = cache.getEffect(effectKey);
+            if (resolution == null) {
+                resolution = computeEffectResolution(safeInput, safeExpression);
+                EFFECT_LAYER_RESOLUTIONS.incrementAndGet();
+                cache.putEffect(effectKey, resolution);
+            }
+            ResolvedAppearance appearance = cache.getAppearance(appearanceKey);
+            if (appearance == null) {
+                appearance = computeAppearanceResolution(safeInput, safeExpression);
+                APPEARANCE_LAYER_RESOLUTIONS.incrementAndGet();
+                cache.putAppearance(appearanceKey, appearance);
+            }
+            List<PhenotypeDiagnostic> diagnostics = new ArrayList<>();
+            diagnostics.addAll(resolution.diagnostics());
+            diagnostics.addAll(appearance.diagnostics());
+            baseHolder[0] = new ResolvedPhenotype(PhenotypeVersions.PHENOTYPE_SCHEMA,
+                    RESOLUTION_SEQUENCE.incrementAndGet(), safeExpression.inputFingerprint(),
+                    safeExpression.expressionVersion(), safeInput.speciesId(), safeInput.growthStage(),
+                    safeInput.growthFactor(), safeInput.combinationId(), safeExpression.activeGenes(),
+                    safeExpression.suppressedGenes(), resolution.attributes(), resolution.mobEffects(),
+                    resolution.abilities(), EffectResolver.abilityIds(resolution), resolution.metabolism(),
+                    safeExpression.productionCapabilities(), safeExpression.environmentNeeds(),
+                    safeExpression.proteins(), appearance, resolution.customEffects(), diagnostics);
+            return baseHolder[0];
+        };
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.PHENOTYPE_RESOLUTION,
+                safeInput.speciesId(), data, () -> original.get());
+        ResolvedPhenotype finalResult;
+        if (outcome.failed()) {
+            finalResult = neutralPhenotype(safeInput, safeExpression, RESOLUTION_SEQUENCE.incrementAndGet(),
+                    safeExpression.inputFingerprint(), safeExpression.expressionVersion(), "MECHANIC_FAILED",
+                    "default phenotype resolution failed under FAIL_CLOSED");
+        } else if (outcome.cancelled()) {
+            ResolvedPhenotype base = original.get();
+            finalResult = neutralPhenotype(safeInput, safeExpression, base.resolutionId(),
+                    base.genomeFingerprint(), base.expressionVersion(), "MECHANIC_CANCELLED",
+                    "default phenotype resolution was cancelled by an extension hook");
         } else if (outcome.value() instanceof ResolvedPhenotype replaced) {
             finalResult = replaced;
+        } else {
+            finalResult = original.get();
         }
         cache.putPhenotype(phenotypeKey, finalResult);
         return finalResult;
+    }
+
+    private static ResolvedPhenotype neutralPhenotype(ExpressionInput safeInput, ExpressionResult safeExpression,
+            long resolutionId, String genomeFingerprint, int expressionVersion, String diagnosticCode,
+            String message) {
+        return new ResolvedPhenotype(PhenotypeVersions.PHENOTYPE_SCHEMA, resolutionId,
+                genomeFingerprint, expressionVersion, safeInput.speciesId(), safeInput.growthStage(),
+                safeInput.growthFactor(), safeInput.combinationId(), java.util.Set.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of(), com.genecore.foundation.biology.MetabolismProfile.BASE, List.of(),
+                List.of(), List.of(), AppearanceResolver.resolve(ExpressionResult.empty(), safeInput), List.of(),
+                List.of(new PhenotypeDiagnostic(diagnosticCode, "phenotype", message, "extension")));
     }
 
     private static EffectResolution computeEffectResolution(ExpressionInput input, ExpressionResult expression) {
@@ -136,43 +155,72 @@ public final class PhenotypeResolver {
         }
         PhenotypeContext context = new PhenotypeContext(input.speciesId(), input.growthStage(),
                 input.growthFactor(), input.combinationId(), List.copyOf(expression.activeGenes()));
-        EffectResolution base = EffectResolver.resolve(functional, context);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("species", input.speciesId());
         data.put("input", input);
         data.put("expression", expression);
         data.put("context", context);
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.EFFECT_RESOLUTION,
-                input.speciesId(), data, base);
-        if (outcome.cancelled()) {
-            return new EffectResolution(List.of(), List.of(), List.of(), List.of(),
-                    com.genecore.foundation.biology.MetabolismProfile.BASE, List.of(),
-                    List.of(new PhenotypeDiagnostic("MECHANIC_CANCELLED", "effects",
-                            "default effect resolution was cancelled by an extension hook", "extension")));
+        final EffectResolution[] holder = new EffectResolution[1];
+        java.util.function.Supplier<EffectResolution> original = () -> {
+            if (holder[0] == null) {
+                holder[0] = EffectResolver.resolve(functional, context);
+            }
+            return holder[0];
+        };
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.EFFECT_RESOLUTION,
+                input.speciesId(), data, () -> original.get());
+        if (outcome.failed()) {
+            return emptyEffectResolution("MECHANIC_FAILED",
+                    "default effect resolution failed under FAIL_CLOSED");
         }
-        return outcome.value() instanceof EffectResolution replaced ? replaced : base;
+        if (outcome.cancelled()) {
+            return emptyEffectResolution("MECHANIC_CANCELLED",
+                    "default effect resolution was cancelled by an extension hook");
+        }
+        return outcome.value() instanceof EffectResolution replaced ? replaced : original.get();
+    }
+
+    private static EffectResolution emptyEffectResolution(String diagnosticCode, String message) {
+        return new EffectResolution(List.of(), List.of(), List.of(), List.of(),
+                com.genecore.foundation.biology.MetabolismProfile.BASE, List.of(),
+                List.of(new PhenotypeDiagnostic(diagnosticCode, "effects", message, "extension")));
     }
 
     private static ResolvedAppearance computeAppearanceResolution(ExpressionInput input, ExpressionResult expression) {
-        ResolvedAppearance base = AppearanceResolver.resolve(expression, input);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("species", input.speciesId());
         data.put("input", input);
         data.put("expression", expression);
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.APPEARANCE_RESOLUTION,
-                input.speciesId(), data, base);
-        if (outcome.cancelled()) {
-            ResolvedAppearance stripped = AppearanceResolver.resolve(ExpressionResult.empty(), input);
-            List<PhenotypeDiagnostic> diagnostics = new ArrayList<>(stripped.diagnostics());
-            diagnostics.add(new PhenotypeDiagnostic("MECHANIC_CANCELLED", "appearance",
-                    "default appearance resolution was cancelled by an extension hook", "extension"));
-            return new ResolvedAppearance(stripped.schemaVersion(), stripped.speciesId(), stripped.adapterId(),
-                    stripped.adapterVersion(), stripped.expressedTraits(), stripped.suppressedTraits(),
-                    stripped.capabilities(), stripped.flags(), stripped.layers(), stripped.primaryColor(),
-                    stripped.accentColor(), stripped.glowColor(), stripped.bodyScale(), stripped.scaleX(),
-                    stripped.scaleY(), stripped.scaleZ(), diagnostics);
+        final ResolvedAppearance[] holder = new ResolvedAppearance[1];
+        java.util.function.Supplier<ResolvedAppearance> original = () -> {
+            if (holder[0] == null) {
+                holder[0] = AppearanceResolver.resolve(expression, input);
+            }
+            return holder[0];
+        };
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.APPEARANCE_RESOLUTION,
+                input.speciesId(), data, () -> original.get());
+        if (outcome.failed()) {
+            return strippedAppearance(input, "MECHANIC_FAILED",
+                    "default appearance resolution failed under FAIL_CLOSED");
         }
-        return outcome.value() instanceof ResolvedAppearance replaced ? replaced : base;
+        if (outcome.cancelled()) {
+            return strippedAppearance(input, "MECHANIC_CANCELLED",
+                    "default appearance resolution was cancelled by an extension hook");
+        }
+        return outcome.value() instanceof ResolvedAppearance replaced ? replaced : original.get();
+    }
+
+    private static ResolvedAppearance strippedAppearance(ExpressionInput input, String diagnosticCode,
+            String message) {
+        ResolvedAppearance stripped = AppearanceResolver.resolve(ExpressionResult.empty(), input);
+        List<PhenotypeDiagnostic> diagnostics = new ArrayList<>(stripped.diagnostics());
+        diagnostics.add(new PhenotypeDiagnostic(diagnosticCode, "appearance", message, "extension"));
+        return new ResolvedAppearance(stripped.schemaVersion(), stripped.speciesId(), stripped.adapterId(),
+                stripped.adapterVersion(), stripped.expressedTraits(), stripped.suppressedTraits(),
+                stripped.capabilities(), stripped.flags(), stripped.layers(), stripped.primaryColor(),
+                stripped.accentColor(), stripped.glowColor(), stripped.bodyScale(), stripped.scaleX(),
+                stripped.scaleY(), stripped.scaleZ(), diagnostics);
     }
 
     public static void clearCache() {

@@ -194,6 +194,19 @@ public final class MechanicCompiler {
         // 5. TAKEOVER is exclusive control: highest deterministic TAKEOVER wins and suppresses everything,
         //    including wrappers and higher-priority ordinary contributions. FALLBACK entries stay available
         //    solely for recovery if the winning TAKEOVER fails.
+        ArrayList<MechanicWrapperBinding> dependencyOkWrappers = new ArrayList<>();
+        if (activeWrappers != null) {
+            for (MechanicWrapperBinding wrapper : activeWrappers) {
+                String unmet = unmetDependency(wrapper, extensionActive);
+                if (!unmet.isEmpty()) {
+                    suppressed.add(new MechanicSuppressed(wrapper.extensionId(), wrapper.ownerModId(),
+                            wrapper.hookId(), ExtensionMode.WRAP, wrapper.priority(),
+                            wrapper.registrationSequence(), "DEPENDENCY_INACTIVE:" + unmet, false));
+                } else {
+                    dependencyOkWrappers.add(wrapper);
+                }
+            }
+        }
         MechanicContribution takeoverWinner = null;
         for (MechanicContribution contribution : remaining) {
             if (contribution.mode() == ExtensionMode.TAKEOVER) {
@@ -221,37 +234,29 @@ public final class MechanicCompiler {
                                 ? "TAKEOVER_CONFLICT_WINNER:" + winnerExt
                                 : "TAKEOVER_ABSOLUTE:" + winnerExt, conflict));
             }
-            if (activeWrappers != null) {
-                for (MechanicWrapperBinding wrapper : activeWrappers) {
-                    suppressed.add(new MechanicSuppressed(wrapper.extensionId(), wrapper.ownerModId(),
-                            wrapper.hookId(), ExtensionMode.WRAP, wrapper.priority(), wrapper.registrationSequence(),
-                            "TAKEOVER_ABSOLUTE:" + winnerExt, false));
-                }
+            for (MechanicWrapperBinding wrapper : dependencyOkWrappers) {
+                suppressed.add(new MechanicSuppressed(wrapper.extensionId(), wrapper.ownerModId(),
+                        wrapper.hookId(), ExtensionMode.WRAP, wrapper.priority(), wrapper.registrationSequence(),
+                        "TAKEOVER_ABSOLUTE:" + winnerExt, false));
             }
             return new CompiledPoint(effective, List.of(), suppressed, conflicts, "", "", winnerExt);
         }
 
-        // 6. Filter wrappers by dependency guards (explicit constraints otherwise only affect controls).
-        ArrayList<MechanicWrapperBinding> wrappers = new ArrayList<>();
-        if (activeWrappers != null) {
-            for (MechanicWrapperBinding wrapper : activeWrappers) {
-                boolean ok = true;
-                for (String dep : wrapper.options().dependsOn()) {
-                    if (extensionActive == null || !extensionActive.test(dep)) {
-                        ok = false;
-                        break;
-                    }
-                }
-                if (ok) {
-                    wrappers.add(wrapper);
-                }
-            }
-        }
-        return new CompiledPoint(remaining, wrappers, suppressed, conflicts, "", "", "");
+        // 6. Remaining wrappers are already dependency-filtered (with explicit suppression records above).
+        return new CompiledPoint(remaining, dependencyOkWrappers, suppressed, conflicts, "", "", "");
     }
 
     private static String unmetDependency(MechanicContribution contribution, Predicate<String> extensionActive) {
         for (String dependency : contribution.options().dependsOn()) {
+            if (extensionActive == null || !extensionActive.test(dependency)) {
+                return dependency;
+            }
+        }
+        return "";
+    }
+
+    private static String unmetDependency(MechanicWrapperBinding wrapper, Predicate<String> extensionActive) {
+        for (String dependency : wrapper.options().dependsOn()) {
             if (extensionActive == null || !extensionActive.test(dependency)) {
                 return dependency;
             }

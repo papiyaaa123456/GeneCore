@@ -37,14 +37,38 @@ import com.genecore.api.MechanicResult;
 import com.genecore.api.MechanicStatus;
 import com.genecore.api.MechanicTraceStep;
 import com.genecore.api.MechanicWrapper;
+import com.genecore.api.TextureTarget;
+import com.genecore.compat.GeneCompatibility;
+import com.genecore.compat.GeneCompatibilityRules;
 import com.genecore.extension.ExtensionHooks;
 import com.genecore.extension.ExtensionPlatform;
 import com.genecore.extension.OverrideRegistry;
+import com.genecore.extension.Stage05ReviewFixTestSupport;
+import com.genecore.foundation.breeding.GenomeInheritance;
 import com.genecore.foundation.extension.ContributionRegistry;
 import com.genecore.foundation.extension.ExtensionRegistry;
 import com.genecore.foundation.expression.ExpressionCache;
+import com.genecore.foundation.expression.ExpressionInput;
+import com.genecore.foundation.expression.ExpressionResult;
+import com.genecore.foundation.expression.ExpressionService;
+import com.genecore.foundation.gene.GeneAllele;
+import com.genecore.foundation.gene.Genome;
+import com.genecore.foundation.mutation.MutationRandom;
+import com.genecore.foundation.mutation.MutationSource;
+import com.genecore.foundation.phenotype.AppearanceAdapterRegistry;
+import com.genecore.foundation.phenotype.AppearanceResolver;
 import com.genecore.foundation.phenotype.PhenotypeCache;
 import com.genecore.foundation.phenotype.PhenotypeResolver;
+import com.genecore.foundation.phenotype.ResolvedAppearance;
+import com.genecore.foundation.phenotype.ResolvedPhenotype;
+import com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec;
+import com.genecore.genecore.EmbryoEditorPreview;
+import com.genecore.genecore.Gene;
+import com.genecore.genecore.GeneCatalog;
+import com.genecore.genecore.MutationRiskEngine;
+import com.genecore.genecore.SampleExtractionLogic;
+import com.genecore.machine.AbstractMachineBlockEntity;
+import com.genecore.machine.Stage05MachineTestSupport;
 
 /**
  * Stage 05 pure-Java acceptance checks for the unified mechanic control system: eight control
@@ -75,6 +99,15 @@ public final class GeneCoreStage05MechanicControlLogicTest {
         legacyMechanicCompatibility();
         concurrentExecutionConsistency();
         serverClientIsolationSourceCheck();
+        failClosedCallSiteIntegration();
+        failedReplaceDoesNotRunLowerTerminal();
+        failedReplaceRecoveryOrder();
+        registerControlRejectsWrap();
+        wrapperDependencyDiagnostics();
+        lazyOriginalWithWrapperAndSuccessfulReplace();
+        structuredOverrideRollbackOnRegistrationFailure();
+        lazyCallSitesSkipOriginalOnTakeover();
+        snapshotRestoresCountersAndDiagnosticSequence();
         reset();
         System.out.println("Stage 05 Mechanic Control Logic: " + checks + " checks passed");
     }
@@ -153,6 +186,15 @@ public final class GeneCoreStage05MechanicControlLogicTest {
                 "trace identifies APPEND contributor and phase");
         check(GeneCoreApi.mechanicTrace().stream().anyMatch(s -> s.point() == MechanicPoint.EMBRYO_PREVIEW),
                 "global mechanic trace records executed point");
+        MechanicTraceStep completed = outcome.trace().stream()
+                .filter(s -> s.phase() == com.genecore.api.MechanicExecutionPhase.COMPLETED)
+                .findFirst().orElse(null);
+        check(completed != null && "order".equals(completed.ownerModId()),
+                "COMPLETED trace records actual owner mod id instead of hardcoded value");
+        check(!MechanicControlOptions.defaults().hasExplicitConstraints(),
+                "default options report no explicit constraints");
+        check(MechanicControlOptions.builder().failurePolicy(MechanicFailurePolicy.FAIL_CLOSED).build()
+                .hasExplicitConstraints(), "failurePolicy is included in hasExplicitConstraints");
     }
 
     private static void replaceVsTakeoverSemantics() {
@@ -318,10 +360,10 @@ public final class GeneCoreStage05MechanicControlLogicTest {
                     return MechanicResult.modified("low-recovered");
                 }), "lower APPEND registers");
         MechanicOutcome recovered = run(MechanicPoint.EMBRYO_PREVIEW, "base");
-        check(lowCalls.get() == 1, "exception in higher hook does not stop lower hooks");
+        check(lowCalls.get() == 0, "failed higher REPLACE stops all lower contributions");
         check(recovered.status() == MechanicStatus.FALLBACK && recovered.fallbackTriggered()
-                && "low-recovered".equals(recovered.value()),
-                "failed REPLACE falls back to original/default path and preserves lower modification");
+                && "base".equals(recovered.value()),
+                "failed REPLACE goes through recovery chain to original without lower modification");
         check(recovered.defaultCalled(), "original fallback reported");
         check(!recovered.errors().isEmpty() && recovered.errors().get(0).contains("REPLACE_EXCEPTION"),
                 "failure diagnostic retains exception detail");
@@ -900,6 +942,649 @@ public final class GeneCoreStage05MechanicControlLogicTest {
         check(GeneCoreApi.mechanicCompilationCount() == compiledBefore,
                 "concurrent execution shares compiled immutable snapshot without recompilation");
         check(GeneCoreApi.mechanicTrace().size() <= 256, "concurrent trace appends stay bounded");
+    }
+
+    private static MechanicControlOptions failClosedOptions() {
+        return MechanicControlOptions.builder().failurePolicy(MechanicFailurePolicy.FAIL_CLOSED).build();
+    }
+
+    private static boolean registerBrokenReplace(ExtensionOverrides ext, String id, int priority, boolean failClosed,
+            boolean throwException) {
+        MechanicControlOptions options = failClosed ? failClosedOptions() : MechanicControlOptions.defaults();
+        if (throwException) {
+            return ext.control(ext(id, "review", priority), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                    options, ctx -> { throw new IllegalStateException("high-replace-failure"); }, null);
+        }
+        return ext.control(ext(id, "review", priority), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                options, ctx -> MechanicResult.failed("high-replace-forced-failure"), null);
+    }
+
+    private static void failClosedCallSiteIntegration() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        Gene glow = GeneCatalog.get("glow");
+        check(glow != null && glow.isCompatibleWith("minecraft:chicken"), "baseline glow compatible with chicken");
+        check(ext.control(ext("fc:compat.throw", "fc", 50), MechanicPoint.GENE_COMPATIBILITY,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> { throw new IllegalStateException("compat-fail-closed"); }, null),
+                "FAIL_CLOSED GENE_COMPATIBILITY hook registers");
+        check(!ExtensionHooks.booleanMechanic(MechanicPoint.GENE_COMPATIBILITY, "genecore:glow",
+                Map.of("gene", "genecore:glow", "species", "minecraft:chicken"), true, false),
+                "booleanMechanic FAIL_CLOSED throw never returns base true");
+        check(!glow.isCompatibleWith("minecraft:chicken"),
+                "Gene.isCompatibleWith FAIL_CLOSED throw returns safe false");
+        MechanicOutcome failedOutcome = ExtensionHooks.mechanic(MechanicPoint.GENE_COMPATIBILITY, "genecore:glow",
+                Map.of(), true);
+        check(failedOutcome.status() == MechanicStatus.FAILED && failedOutcome.failed()
+                && !failedOutcome.cancelled() && !failedOutcome.disabled(),
+                "FAILED status is distinct from CANCELLED and DISABLED");
+        check(!ExtensionHooks.usable(failedOutcome), "usable() rejects FAILED outcome");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        glow = GeneCatalog.get("glow");
+        check(ext.control(ext("fc:compat.failed", "fc", 50), MechanicPoint.GENE_COMPATIBILITY,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> MechanicResult.failed("forced-compat-failure"), null),
+                "FAIL_CLOSED GENE_COMPATIBILITY failed() hook registers");
+        check(!ExtensionHooks.booleanMechanic(MechanicPoint.GENE_COMPATIBILITY, "genecore:glow",
+                Map.of("gene", "genecore:glow", "species", "minecraft:chicken"), true, false),
+                "booleanMechanic MechanicResult.failed() never returns base true");
+        check(!glow.isCompatibleWith("minecraft:chicken"),
+                "Gene.isCompatibleWith MechanicResult.failed() returns safe false");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        check(ext.control(ext("fc:preview.throw", "fc", 50), MechanicPoint.EMBRYO_PREVIEW,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> { throw new IllegalStateException("preview-fail-closed"); }, null),
+                "FAIL_CLOSED EMBRYO_PREVIEW hook registers");
+        EmbryoEditorPreview.Result failedPreview = EmbryoEditorPreview.compute("minecraft:chicken",
+                List.of("glow"), List.of("crystal"));
+        check(failedPreview.status() == EmbryoEditorPreview.Status.INVALID_INPUT && !failedPreview.ok()
+                && failedPreview.genes().isEmpty(),
+                "object-type EMBRYO_PREVIEW call site returns explicit INVALID_INPUT on FAIL_CLOSED");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        check(ext.control(ext("fc:preview.failed", "fc", 50), MechanicPoint.EMBRYO_PREVIEW,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> MechanicResult.failed("forced-preview-failure"), null),
+                "FAIL_CLOSED EMBRYO_PREVIEW failed() hook registers");
+        check(EmbryoEditorPreview.compute("minecraft:chicken", List.of("glow"), List.of("crystal")).status()
+                == EmbryoEditorPreview.Status.INVALID_INPUT,
+                "object-type EMBRYO_PREVIEW call site handles MechanicResult.failed too");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        check(ext.control(ext("fc:expr.throw", "fc", 50), MechanicPoint.GENE_EXPRESSION,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> { throw new IllegalStateException("expression-fail-closed"); }, null),
+                "FAIL_CLOSED GENE_EXPRESSION hook registers");
+        ExpressionInput exprInput = ExpressionInput.of("minecraft:chicken",
+                new Genome(List.of(new GeneAllele("glow", false))), "adult", 1.0f);
+        check(ExpressionService.evaluate(exprInput).activeGenes().isEmpty(),
+                "GENE_EXPRESSION FAIL_CLOSED returns empty expression instead of base active genes");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        check(ext.control(ext("fc:mutchance.throw", "fc", 50), MechanicPoint.MUTATION_CHANCE,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> { throw new IllegalStateException("chance-fail-closed"); }, null),
+                "FAIL_CLOSED MUTATION_CHANCE hook registers");
+        check(MutationRiskEngine.chanceForSource(MutationRiskEngine.SOURCE_BREEDING) == 0.0D,
+                "MUTATION_CHANCE FAIL_CLOSED returns 0.0, never base chance");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        check(ext.control(ext("fc:mutresult.failed", "fc", 50), MechanicPoint.MUTATION_RESULT,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> MechanicResult.failed("forced-mutation-failure"), null),
+                "FAIL_CLOSED MUTATION_RESULT hook registers");
+        MutationRiskEngine.Result failedMutation = MutationRiskEngine.resolve("minecraft:chicken", List.of("glow"),
+                "mutagen", 0.0, 0);
+        check(!failedMutation.mutated() && failedMutation.chance() == 0.0D
+                && failedMutation.genes().equals(List.of("glow")),
+                "MUTATION_RESULT FAIL_CLOSED returns explicit no-mutation/zero-chance result");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        check(ext.control(ext("fc:conflict.throw", "fc", 50), MechanicPoint.GENE_CONFLICT,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> { throw new IllegalStateException("conflict-fail-closed"); }, null),
+                "FAIL_CLOSED GENE_CONFLICT hook registers");
+        check(GeneCompatibilityRules.relation("glow", "crystal") == GeneCompatibility.CONFLICT,
+                "GENE_CONFLICT FAIL_CLOSED returns conservative CONFLICT");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        int baseTime = Stage05MachineTestSupport.scaledTime("genecore:pcr_cycler", 200);
+        check(baseTime == 200 && baseTime != AbstractMachineBlockEntity.FAIL_CLOSED_PROCESSING_TICKS,
+                "baseline machine processing time uses normal scaled base");
+        AtomicBoolean machineOriginalCalled = new AtomicBoolean(true);
+        check(ext.control(ext("fc:machine.time", "fc", 50), MechanicPoint.MACHINE_PROCESSING,
+                ExtensionMode.REPLACE, failClosedOptions(), ctx -> {
+                    machineOriginalCalled.set(ctx.originalCalled());
+                    throw new IllegalStateException("machine-time-fail-closed");
+                }, null), "FAIL_CLOSED MACHINE_PROCESSING hook registers");
+        int failedTime = Stage05MachineTestSupport.scaledTime("genecore:pcr_cycler", 200);
+        check(failedTime == AbstractMachineBlockEntity.FAIL_CLOSED_PROCESSING_TICKS && failedTime != baseTime,
+                "machine integer call site MACHINE_PROCESSING never falls back to base time on FAIL_CLOSED");
+        check(!machineOriginalCalled.get(), "MACHINE_PROCESSING lazy original is skipped when hook fails closed");
+        check(ExtensionHooks.intMechanic(MechanicPoint.MACHINE_PROCESSING, "genecore:pcr_cycler", Map.of(), 200,
+                200, 777) == 777, "intMechanic explicit onFailed value is honored for FAILED");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        int baseEnergy = Stage05MachineTestSupport.cycleEnergy("genecore:pcr_cycler", 5000);
+        check(baseEnergy == 5000 && baseEnergy != AbstractMachineBlockEntity.FAIL_CLOSED_CYCLE_ENERGY,
+                "baseline machine cycle energy uses normal scaled base");
+        check(ext.control(ext("fc:machine.energy", "fc", 50), MechanicPoint.MACHINE_ENERGY,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> MechanicResult.failed("forced-machine-energy-failure"), null),
+                "FAIL_CLOSED MACHINE_ENERGY failed() hook registers");
+        int failedEnergy = Stage05MachineTestSupport.cycleEnergy("genecore:pcr_cycler", 5000);
+        check(failedEnergy == AbstractMachineBlockEntity.FAIL_CLOSED_CYCLE_ENERGY && failedEnergy != baseEnergy,
+                "machine integer call site MACHINE_ENERGY never falls back to base energy on FAIL_CLOSED");
+    }
+
+    private static void failedReplaceDoesNotRunLowerTerminal() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        AtomicInteger lowCalls = new AtomicInteger();
+        check(registerBrokenReplace(ext, "fr1:high", 50, false, true), "throwing high REPLACE registers");
+        check(ext.control(ext("fr1:low", "fr1", 10), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                ctx -> { lowCalls.incrementAndGet(); return MechanicResult.replace("low-replace-won"); }),
+                "lower REPLACE registers");
+        MechanicOutcome out1 = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(lowCalls.get() == 0 && out1.status() == MechanicStatus.FALLBACK
+                && "base".equals(out1.value()) && out1.defaultCalled(),
+                "throwing high REPLACE stops lower REPLACE and recovers original");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicInteger lowCalls2 = new AtomicInteger();
+        check(registerBrokenReplace(ext, "fr2:high", 50, false, false), "failed-result high REPLACE registers");
+        check(ext.control(ext("fr2:low", "fr2", 10), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                ctx -> { lowCalls2.incrementAndGet(); return MechanicResult.replace("low-replace-won"); }),
+                "lower REPLACE registers for failed() path");
+        MechanicOutcome out2 = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(lowCalls2.get() == 0 && out2.status() == MechanicStatus.FALLBACK
+                && "base".equals(out2.value()),
+                "MechanicResult.failed() high REPLACE stops lower REPLACE and recovers original");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicInteger cancelCalls = new AtomicInteger();
+        check(registerBrokenReplace(ext, "fr3:high", 50, false, true), "high REPLACE registers for CANCEL test");
+        check(ext.control(ext("fr3:cancel", "fr3", 10), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.CANCEL,
+                ctx -> { cancelCalls.incrementAndGet(); return MechanicResult.cancel(); }),
+                "lower predicate CANCEL registers");
+        MechanicOutcome out3 = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(cancelCalls.get() == 0 && !out3.cancelled() && out3.status() == MechanicStatus.FALLBACK
+                && "base".equals(out3.value()),
+                "throwing high REPLACE stops lower CANCEL from hijacking recovery");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicInteger disableCalls = new AtomicInteger();
+        check(registerBrokenReplace(ext, "fr4:high", 50, false, true), "high REPLACE registers for DISABLE test");
+        check(ext.control(ext("fr4:disable", "fr4", 10), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.DISABLE,
+                ctx -> { disableCalls.incrementAndGet(); return MechanicResult.disabled(); }),
+                "lower predicate DISABLE registers");
+        MechanicOutcome out4 = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(disableCalls.get() == 0 && !out4.disabled() && out4.status() == MechanicStatus.FALLBACK
+                && "base".equals(out4.value()),
+                "throwing high REPLACE stops lower DISABLE from hijacking recovery");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicInteger legacyCalls = new AtomicInteger();
+        check(registerBrokenReplace(ext, "fr5:high", 50, false, true), "high REPLACE registers for legacy test");
+        ext.replaceMechanic(MechanicPoint.EMBRYO_PREVIEW, "fr5:legacy", 10, ctx -> {
+            legacyCalls.incrementAndGet();
+            return MechanicResult.replace("legacy-low-won");
+        });
+        MechanicOutcome out5 = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(legacyCalls.get() == 0 && out5.status() == MechanicStatus.FALLBACK
+                && "base".equals(out5.value()),
+                "throwing high REPLACE stops lower legacy replaceMechanic hook");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicInteger closedLowCalls = new AtomicInteger();
+        check(registerBrokenReplace(ext, "fr6:high", 50, true, true),
+                "FAIL_CLOSED throwing high REPLACE registers");
+        check(ext.control(ext("fr6:low", "fr6", 10), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                ctx -> { closedLowCalls.incrementAndGet(); return MechanicResult.replace("low-should-not-win"); }),
+                "lower REPLACE registers under FAIL_CLOSED high REPLACE");
+        MechanicOutcome out6 = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(closedLowCalls.get() == 0 && out6.status() == MechanicStatus.FAILED && out6.failed()
+                && !out6.defaultCalled() && !"low-should-not-win".equals(out6.value()),
+                "FAIL_CLOSED high REPLACE ends FAILED and lower REPLACE cannot hijack it");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicInteger closedLowCalls2 = new AtomicInteger();
+        check(registerBrokenReplace(ext, "fr7:high", 50, true, false),
+                "FAIL_CLOSED failed() high REPLACE registers");
+        check(ext.control(ext("fr7:low", "fr7", 10), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                ctx -> { closedLowCalls2.incrementAndGet(); return MechanicResult.replace("low-should-not-win"); }),
+                "lower REPLACE registers under FAIL_CLOSED failed() high REPLACE");
+        MechanicOutcome out7 = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(closedLowCalls2.get() == 0 && out7.status() == MechanicStatus.FAILED && out7.failed(),
+                "FAIL_CLOSED failed() high REPLACE ends FAILED without lower REPLACE");
+    }
+
+    private static void failedReplaceRecoveryOrder() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        AtomicInteger explicitCalls = new AtomicInteger();
+        check(ext.control(ext("rec1:inline", "rec", 50), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                failClosedOptions(), ctx -> { throw new IllegalStateException("inline-trigger"); },
+                ctx -> MechanicResult.replace("inline-value")), "high REPLACE with inline fallback registers");
+        check(ext.control(ext("rec1:explicit", "rec", 60), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.FALLBACK,
+                ctx -> { explicitCalls.incrementAndGet(); return MechanicResult.fallback("explicit-value"); }),
+                "explicit FALLBACK registers for inline-order test");
+        MechanicOutcome inlineOutcome = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(inlineOutcome.status() == MechanicStatus.FALLBACK && "inline-value".equals(inlineOutcome.value())
+                && explicitCalls.get() == 0 && inlineOutcome.fallbackTriggered(),
+                "inline fallback runs first and wins over explicit FALLBACK");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicInteger explicitCalls2 = new AtomicInteger();
+        check(ext.control(ext("rec2:high", "rec", 50), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                ctx -> { throw new IllegalStateException("explicit-trigger"); }), "high REPLACE without inline registers");
+        check(ext.control(ext("rec2:explicit", "rec", 60), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.FALLBACK,
+                ctx -> { explicitCalls2.incrementAndGet(); return MechanicResult.fallback("explicit-value"); }),
+                "explicit FALLBACK registers");
+        MechanicOutcome explicitOutcome = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(explicitOutcome.status() == MechanicStatus.FALLBACK
+                && "explicit-value".equals(explicitOutcome.value())
+                && explicitCalls2.get() == 1 && !explicitOutcome.defaultCalled()
+                && explicitOutcome.fallbackTriggered(),
+                "explicit FALLBACK runs after failed REPLACE before original recovery");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        check(ext.control(ext("rec3:high", "rec", 50), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                ctx -> { throw new IllegalStateException("original-trigger"); }),
+                "high REPLACE without fallbacks registers");
+        MechanicOutcome originalOutcome = run(MechanicPoint.EMBRYO_PREVIEW, "base-original");
+        check(originalOutcome.status() == MechanicStatus.FALLBACK
+                && "base-original".equals(originalOutcome.value())
+                && originalOutcome.defaultCalled() && originalOutcome.fallbackTriggered(),
+                "failed REPLACE without fallback recovers original implementation");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        check(ext.control(ext("rec4:high", "rec", 50), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.REPLACE,
+                failClosedOptions(), ctx -> { throw new IllegalStateException("closed-trigger"); }, null),
+                "FAIL_CLOSED high REPLACE without fallback registers");
+        MechanicOutcome failClosedOutcome = run(MechanicPoint.EMBRYO_PREVIEW, "base-original");
+        check(failClosedOutcome.status() == MechanicStatus.FAILED && failClosedOutcome.failed()
+                && !failClosedOutcome.defaultCalled(),
+                "FAIL_CLOSED skips original recovery after failed REPLACE");
+        check(failClosedOutcome.trace().stream().anyMatch(step -> step.detail().contains("FAIL_CLOSED")),
+                "FAIL_CLOSED failure policy recorded in trace");
+    }
+
+    private static void registerControlRejectsWrap() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        int ledgerBefore = GeneCoreApi.extensionContributions().size();
+        check(!ext.control(ext("wrapctl:bad", "wrapctl", 50), MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.WRAP,
+                ctx -> MechanicResult.pass(), null), "registerControl(WRAP) is rejected");
+        check(OverrideRegistry.entries(MechanicPoint.EMBRYO_PREVIEW).isEmpty(),
+                "rejected WRAP control creates no physical mechanic entry");
+        check(GeneCoreApi.extensionContributions("wrapctl:bad").isEmpty()
+                && GeneCoreApi.extensionContributions().size() == ledgerBefore,
+                "rejected WRAP control creates no contribution ledger row");
+        check(OverrideRegistry.summary().contains("wrappers=0"),
+                "rejected WRAP control creates no physical wrapper entry");
+        check(GeneCoreApi.mechanicControllers(MechanicPoint.EMBRYO_PREVIEW).stream()
+                .noneMatch(info -> info.extensionId().equals("wrapctl:bad")),
+                "rejected WRAP control absent from controller query");
+        check(GeneCoreApi.mechanicDiagnostics().stream().anyMatch(d -> d.code().equals("INVALID_MECHANIC_CONTROL")
+                && d.detail().contains("wrap")), "rejected WRAP control produces diagnostic");
+    }
+
+    private static void wrapperDependencyDiagnostics() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        ExtensionDescriptor wrapDesc = ext("depwrap:wrap", "depwrap", 50);
+        check(ext.wrap(wrapDesc, MechanicPoint.EMBRYO_PREVIEW,
+                MechanicControlOptions.builder().dependsOn("depwrap:missing").build(), new MechanicWrapper() {
+                    @Override public MechanicResult before(MechanicContext context) {
+                        context.setValue("wrapped");
+                        return MechanicResult.pass();
+                    }
+                }), "dependency-gated wrapper registers");
+        MechanicOutcome skipped = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check("base".equals(skipped.value()), "wrapper with unmet dependency does not wrap execution");
+        MechanicControllerInfo inactive = GeneCoreApi.mechanicControllers(MechanicPoint.EMBRYO_PREVIEW).stream()
+                .filter(info -> info.extensionId().equals("depwrap:wrap")).findFirst().orElse(null);
+        check(inactive != null && inactive.state() == MechanicControlState.DEPENDENCY_INACTIVE
+                && inactive.detail().contains("depwrap:missing") && !inactive.controller(),
+                "dependency-gated wrapper reported DEPENDENCY_INACTIVE with missing dependency id: " + inactive
+                        + " controllers=" + GeneCoreApi.mechanicControllers(MechanicPoint.EMBRYO_PREVIEW));
+        check(ext.declare(ext("depwrap:missing", "depwrap", 1)), "wrapper dependency extension activates");
+        MechanicOutcome wrapped = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check("wrapped".equals(wrapped.value()), "wrapper executes after dependency activates");
+        MechanicControllerInfo active = GeneCoreApi.mechanicControllers(MechanicPoint.EMBRYO_PREVIEW).stream()
+                .filter(info -> info.extensionId().equals("depwrap:wrap")).findFirst().orElse(null);
+        check(active != null && active.state() == MechanicControlState.ACTIVE,
+                "wrapper controller state returns ACTIVE after dependency activates");
+        check(GeneCoreApi.setExtensionEnabled("depwrap:missing", false), "wrapper dependency disables");
+        check("base".equals(run(MechanicPoint.EMBRYO_PREVIEW, "base").value()),
+                "wrapper stops wrapping again when dependency disables");
+        check(GeneCoreApi.mechanicControllers(MechanicPoint.EMBRYO_PREVIEW).stream()
+                .anyMatch(info -> info.extensionId().equals("depwrap:wrap")
+                        && info.state() == MechanicControlState.DEPENDENCY_INACTIVE),
+                "wrapper controller returns DEPENDENCY_INACTIVE after dependency disables");
+    }
+
+    private static void lazyOriginalWithWrapperAndSuccessfulReplace() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        List<String> order = new ArrayList<>();
+        check(ext.wrap(ext("lazyrep:wrap", "lazyrep", 60), MechanicPoint.EMBRYO_PREVIEW, new MechanicWrapper() {
+            @Override public MechanicResult before(MechanicContext context) {
+                order.add("before");
+                return MechanicResult.pass();
+            }
+            @Override public Object after(MechanicContext context, Object result) {
+                order.add("after");
+                return result + "+wrap";
+            }
+        }), "wrapper around lazy REPLACE registers");
+        check(ext.control(ext("lazyrep:replace", "lazyrep", 40), MechanicPoint.EMBRYO_PREVIEW,
+                ExtensionMode.REPLACE, ctx -> MechanicResult.replace("replaced")),
+                "lazy REPLACE with explicit value registers");
+        AtomicBoolean supplierCalled = new AtomicBoolean(false);
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.EMBRYO_PREVIEW, "t", Map.of(), () -> {
+            supplierCalled.set(true);
+            throw new IllegalStateException("lazy-original-boom");
+        });
+        check(outcome.status() == MechanicStatus.REPLACED && !outcome.failed()
+                && "replaced+wrap".equals(outcome.value()) && !outcome.defaultCalled(),
+                "lazy original failure under WRAP does not fail explicit successful REPLACE");
+        check(supplierCalled.get(), "WRAP preload did invoke lazy original and observed the failure");
+        check(order.equals(List.of("before", "after")), "WRAP before/after both apply around successful REPLACE");
+        check(outcome.errors().stream().anyMatch(error -> error.contains("ORIGINAL_EXCEPTION")),
+                "preloaded original failure remains diagnostically visible");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        check(ext.control(ext("lazyrep:pass", "lazyrep", 40), MechanicPoint.EMBRYO_PREVIEW,
+                ExtensionMode.REPLACE, ctx -> MechanicResult.pass()),
+                "REPLACE without explicit value registers");
+        MechanicOutcome failed = ExtensionHooks.mechanicLazy(MechanicPoint.EMBRYO_PREVIEW, "t", Map.of(), () -> {
+            throw new IllegalStateException("lazy-original-boom-2");
+        });
+        check(failed.status() == MechanicStatus.FAILED && failed.failed() && !failed.defaultCalled(),
+                "REPLACE without explicit value still FAILS when required original implementation fails");
+    }
+
+    private static void structuredOverrideRollbackOnRegistrationFailure() {
+        reset();
+        TextureTarget target = TextureTarget.GUI;
+        String textureKey = "genecore:textures/gui/reviewfix_old.png";
+        String oldTexture = "reviewfix:textures/gui/old.png";
+        String oldTextureContribution = Stage05ReviewFixTestSupport.seedBlankExtensionTexture(target, textureKey,
+                oldTexture, 10);
+        check(oldTexture.equals(OverrideRegistry.resolveTexture(target, textureKey, "fallback")),
+                "existing structured texture override is visible before failed replacement");
+        int textureRowsBefore = GeneCoreApi.extensionContributions().size();
+        check(!Stage05ReviewFixTestSupport.attemptFailingStructuredTexture(target, textureKey,
+                "reviewfix:textures/gui/new.png", 20), "replacement structured texture registration fails");
+        check(oldTexture.equals(OverrideRegistry.resolveTexture(target, textureKey, "fallback")),
+                "failed texture replacement keeps old physical override visible");
+        check(ContributionRegistry.isTracked(oldTextureContribution)
+                && ContributionRegistry.isActive(oldTextureContribution)
+                && GeneCoreApi.extensionContribution(oldTextureContribution) != null,
+                "failed texture replacement keeps old contribution row active");
+        check(GeneCoreApi.extensionContributions().size() == textureRowsBefore,
+                "failed texture replacement leaves no new or half-registered ledger row");
+
+        String descKey = "reviewfix.stage05.old_description";
+        String oldDesc = "Old description";
+        String oldDescContribution = Stage05ReviewFixTestSupport.seedBlankExtensionDescription(descKey, oldDesc, 10);
+        check(oldDesc.equals(OverrideRegistry.resolveDescription(descKey)),
+                "existing structured description override is visible before failed replacement");
+        int descRowsBefore = GeneCoreApi.extensionContributions().size();
+        check(!Stage05ReviewFixTestSupport.attemptFailingStructuredDescription(descKey, "New description", 20),
+                "replacement structured description registration fails");
+        check(oldDesc.equals(OverrideRegistry.resolveDescription(descKey)),
+                "failed description replacement keeps old physical override visible");
+        check(ContributionRegistry.isTracked(oldDescContribution)
+                && ContributionRegistry.isActive(oldDescContribution)
+                && GeneCoreApi.extensionContribution(oldDescContribution) != null,
+                "failed description replacement keeps old contribution row active");
+        check(GeneCoreApi.extensionContributions().size() == descRowsBefore,
+                "failed description replacement leaves no new or half-registered ledger row");
+    }
+
+    private static void lazyCallSitesSkipOriginalOnTakeover() {
+        // 1) GENE_EXPRESSION production call site: evaluationCount proves the original compute did not run.
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        ExpressionInput exprInput = ExpressionInput.of("minecraft:chicken",
+                new Genome(List.of(new GeneAllele("glow", false))), "adult", 1.0f);
+        long evalBefore = ExpressionService.evaluationCount();
+        ExpressionResult exprSentinel = ExpressionResult.empty();
+        AtomicBoolean exprOriginalCalledInHook = new AtomicBoolean(true);
+        check(ext.control(ext("lazyprod:expr", "lazyprod", 50), MechanicPoint.GENE_EXPRESSION,
+                ExtensionMode.TAKEOVER, ctx -> {
+                    exprOriginalCalledInHook.set(ctx.originalCalled());
+                    return MechanicResult.takeover(exprSentinel);
+                }), "GENE_EXPRESSION TAKEOVER registers");
+        ExpressionResult exprOut = ExpressionService.evaluate(exprInput);
+        check(exprOut == exprSentinel && !exprOriginalCalledInHook.get(),
+                "GENE_EXPRESSION production TAKEOVER skips original evaluation");
+        check(ExpressionService.evaluationCount() == evalBefore,
+                "GENE_EXPRESSION original expression computation was not executed");
+
+        // 2) EMBRYO_PREVIEW production call site: computeDefault would evaluate expressions.
+        reset();
+        ext = GeneCoreApi.extensions();
+        EmbryoEditorPreview.Result previewSentinel = new EmbryoEditorPreview.Result(
+                EmbryoEditorPreview.Status.CONFLICT, "minecraft:chicken", List.of("glow"), List.of("crystal"),
+                List.of("glow"), List.of("glow"), List.of(), "", null);
+        long evalBeforePreview = ExpressionService.evaluationCount();
+        AtomicBoolean previewOriginalCalled = new AtomicBoolean(true);
+        check(ext.control(ext("lazyprod:preview", "lazyprod", 50), MechanicPoint.EMBRYO_PREVIEW,
+                ExtensionMode.TAKEOVER, ctx -> {
+                    previewOriginalCalled.set(ctx.originalCalled());
+                    return MechanicResult.takeover(previewSentinel);
+                }), "EMBRYO_PREVIEW TAKEOVER registers");
+        EmbryoEditorPreview.Result previewOut = EmbryoEditorPreview.compute("minecraft:chicken", List.of("glow"),
+                List.of("crystal"));
+        check(previewOut == previewSentinel && !previewOriginalCalled.get(),
+                "EMBRYO_PREVIEW production TAKEOVER skips original preview computation");
+        check(ExpressionService.evaluationCount() == evalBeforePreview,
+                "EMBRYO_PREVIEW original computeDefault did not evaluate expressions");
+
+        // 3) INHERITANCE_RESULT production call site: original inheritance rolls RNG; TAKEOVER must skip it.
+        reset();
+        ext = GeneCoreApi.extensions();
+        Genome parent = new Genome(List.of(new GeneAllele("glow", false)));
+        GenomeInheritance.Offspring forcedOffspring = new GenomeInheritance.Offspring(
+                new Genome(List.of(new GeneAllele("giant", false))), false, "", 1);
+        AtomicInteger rngCalls = new AtomicInteger();
+        check(ext.control(ext("lazyprod:inherit", "lazyprod", 50), MechanicPoint.INHERITANCE_RESULT,
+                ExtensionMode.TAKEOVER, ctx -> MechanicResult.takeover(forcedOffspring)),
+                "INHERITANCE_RESULT TAKEOVER registers");
+        GenomeInheritance.Offspring inheritOut = GenomeInheritance.inherit("minecraft:cow", parent, Genome.empty(),
+                () -> { rngCalls.incrementAndGet(); return 0.99D; }, MutationSource.BREEDING);
+        check(inheritOut == forcedOffspring && rngCalls.get() == 0,
+                "INHERITANCE_RESULT production TAKEOVER skips original inheritance and mutation rolls");
+
+        // 4) MUTATION_RESULT production call site: original resolveDefault would query gene compatibility.
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicInteger compatCalls = new AtomicInteger();
+        check(ext.control(ext("lazyprod:compat", "lazyprod", 10), MechanicPoint.GENE_COMPATIBILITY,
+                ExtensionMode.APPEND, ctx -> {
+                    compatCalls.incrementAndGet();
+                    return MechanicResult.pass();
+                }), "GENE_COMPATIBILITY probe registers");
+        MutationRiskEngine.Result mutationSentinel = new MutationRiskEngine.Result(List.of("glow"), 0.25D,
+                false, "", "sentinel");
+        AtomicBoolean mutationOriginalCalled = new AtomicBoolean(true);
+        check(ext.control(ext("lazyprod:mutation", "lazyprod", 50), MechanicPoint.MUTATION_RESULT,
+                ExtensionMode.TAKEOVER, ctx -> {
+                    mutationOriginalCalled.set(ctx.originalCalled());
+                    return MechanicResult.takeover(mutationSentinel);
+                }), "MUTATION_RESULT TAKEOVER registers");
+        MutationRiskEngine.Result mutationOut = MutationRiskEngine.resolve("minecraft:chicken", List.of(),
+                "mutagen", 0.0, 0);
+        check(mutationOut == mutationSentinel && !mutationOriginalCalled.get() && compatCalls.get() == 0,
+                "MUTATION_RESULT production TAKEOVER skips original eligible-pool resolution");
+
+        // 5) PHENOTYPE_RESOLUTION production call site: resolution/layer counters prove defaults were skipped.
+        reset();
+        ext = GeneCoreApi.extensions();
+        ExpressionInput baseInput = ExpressionInput.of("minecraft:chicken", Genome.empty(), "adult", 1.0f);
+        ResolvedPhenotype phenotypeSentinel = PhenotypeResolver.resolve(baseInput,
+                ExpressionService.evaluate(baseInput));
+        long resolutionBefore = PhenotypeResolver.resolutionCount();
+        long effectBefore = PhenotypeResolver.effectLayerResolutionCount();
+        long appearanceBefore = PhenotypeResolver.appearanceLayerResolutionCount();
+        AtomicBoolean phenotypeOriginalCalled = new AtomicBoolean(true);
+        check(ext.control(ext("lazyprod:phenotype", "lazyprod", 50), MechanicPoint.PHENOTYPE_RESOLUTION,
+                ExtensionMode.TAKEOVER, ctx -> {
+                    phenotypeOriginalCalled.set(ctx.originalCalled());
+                    return MechanicResult.takeover(phenotypeSentinel);
+                }), "PHENOTYPE_RESOLUTION TAKEOVER registers");
+        ExpressionInput otherInput = ExpressionInput.of("minecraft:sheep", Genome.empty(), "adult", 1.0f);
+        ResolvedPhenotype phenotypeOut = PhenotypeResolver.resolve(otherInput, ExpressionResult.empty());
+        check(phenotypeOut == phenotypeSentinel && !phenotypeOriginalCalled.get(),
+                "PHENOTYPE_RESOLUTION production TAKEOVER skips default phenotype resolution");
+        check(PhenotypeResolver.resolutionCount() == resolutionBefore
+                && PhenotypeResolver.effectLayerResolutionCount() == effectBefore
+                && PhenotypeResolver.appearanceLayerResolutionCount() == appearanceBefore,
+                "PHENOTYPE_RESOLUTION original nested effect/appearance resolution was not executed");
+
+        // 6) GENE_CONFLICT / APPEARANCE_ADAPTATION / SAMPLE_EXTRACTION production TAKEOVER paths.
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicBoolean conflictOriginalCalled = new AtomicBoolean(true);
+        check(ext.control(ext("lazyprod:conflict", "lazyprod", 50), MechanicPoint.GENE_CONFLICT,
+                ExtensionMode.TAKEOVER, ctx -> {
+                    conflictOriginalCalled.set(ctx.originalCalled());
+                    return MechanicResult.takeover(GeneCompatibility.CONFLICT);
+                }), "GENE_CONFLICT TAKEOVER registers");
+        check(GeneCompatibilityRules.relation("glow", "crystal") == GeneCompatibility.CONFLICT
+                && !conflictOriginalCalled.get(),
+                "GENE_CONFLICT production TAKEOVER skips original relation computation");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        SpeciesAppearanceAdapterSpec customAdapter = new SpeciesAppearanceAdapterSpec("custom:lazy", 3,
+                Set.of(com.genecore.foundation.phenotype.AppearanceLayerSpec.CAP_TINT),
+                0xFF010203, 0xFF040506, 0xFF070809, List.of());
+        AtomicBoolean adapterOriginalCalled = new AtomicBoolean(true);
+        check(ext.control(ext("lazyprod:adapter", "lazyprod", 50), MechanicPoint.APPEARANCE_ADAPTATION,
+                ExtensionMode.REPLACE, ctx -> {
+                    adapterOriginalCalled.set(ctx.originalCalled());
+                    return MechanicResult.replace(customAdapter);
+                }), "APPEARANCE_ADAPTATION REPLACE registers");
+        ExpressionInput appearanceInput = ExpressionInput.of("minecraft:cow", Genome.empty(), "adult", 1.0f);
+        ResolvedAppearance appearanceOut = AppearanceResolver.resolve(ExpressionResult.empty(), appearanceInput);
+        check("custom:lazy".equals(appearanceOut.adapterId()) && !adapterOriginalCalled.get(),
+                "APPEARANCE_ADAPTATION production REPLACE skips original adapter lookup");
+        check(AppearanceAdapterRegistry.resolveSpec("minecraft:cow") != null,
+                "appearance adapter registry remains usable after lazy replacement");
+
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicBoolean sampleOriginalCalled = new AtomicBoolean(true);
+        check(ext.control(ext("lazyprod:sample", "lazyprod", 50), MechanicPoint.SAMPLE_EXTRACTION,
+                ExtensionMode.TAKEOVER, ctx -> {
+                    sampleOriginalCalled.set(ctx.originalCalled());
+                    return MechanicResult.takeover(List.of("crystal"));
+                }), "SAMPLE_EXTRACTION TAKEOVER registers");
+        List<String> sampleOut = SampleExtractionLogic.extraGeneIds("minecraft:chicken", List.of("glow"), List.of());
+        check(sampleOut.equals(List.of("crystal")) && !sampleOriginalCalled.get(),
+                "SAMPLE_EXTRACTION production TAKEOVER skips original extra-gene computation");
+
+        // 7) MACHINE_PROCESSING / MACHINE_ENERGY production helper TAKEOVER paths.
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicBoolean machineTimeCalled = new AtomicBoolean(true);
+        check(ext.control(ext("lazyprod:machine.time", "lazyprod", 50), MechanicPoint.MACHINE_PROCESSING,
+                ExtensionMode.TAKEOVER, ctx -> {
+                    machineTimeCalled.set(ctx.originalCalled());
+                    return MechanicResult.takeover(77);
+                }), "MACHINE_PROCESSING TAKEOVER registers");
+        check(Stage05MachineTestSupport.scaledTime("genecore:pcr_cycler", 200) == 77 && !machineTimeCalled.get(),
+                "MACHINE_PROCESSING production TAKEOVER skips original EnergyBalanceMath call");
+        reset();
+        ext = GeneCoreApi.extensions();
+        AtomicBoolean machineEnergyCalled = new AtomicBoolean(true);
+        check(ext.control(ext("lazyprod:machine.energy", "lazyprod", 50), MechanicPoint.MACHINE_ENERGY,
+                ExtensionMode.TAKEOVER, ctx -> {
+                    machineEnergyCalled.set(ctx.originalCalled());
+                    return MechanicResult.takeover(888);
+                }), "MACHINE_ENERGY TAKEOVER registers");
+        check(Stage05MachineTestSupport.cycleEnergy("genecore:pcr_cycler", 5000) == 888
+                && !machineEnergyCalled.get(),
+                "MACHINE_ENERGY production TAKEOVER skips original EnergyBalanceMath call");
+
+        // 8) Source audit: all production call-site files use lazy entries, no eager ExtensionHooks.mechanic remains.
+        for (String relative : List.of(
+                "src/main/java/com/genecore/genecore/Gene.java",
+                "src/main/java/com/genecore/compat/GeneCompatibilityRules.java",
+                "src/main/java/com/genecore/genecore/MutationRiskEngine.java",
+                "src/main/java/com/genecore/foundation/breeding/GenomeInheritance.java",
+                "src/main/java/com/genecore/genecore/SampleExtractionLogic.java",
+                "src/main/java/com/genecore/genecore/EmbryoEditorPreview.java",
+                "src/main/java/com/genecore/machine/AbstractMachineBlockEntity.java",
+                "src/main/java/com/genecore/foundation/phenotype/PhenotypeResolver.java",
+                "src/main/java/com/genecore/foundation/phenotype/AppearanceResolver.java",
+                "src/main/java/com/genecore/genecore/PhenotypeRuntime.java",
+                "src/main/java/com/genecore/foundation/expression/ExpressionService.java")) {
+            String source = read(ROOT.resolve(relative));
+            check(source.contains("mechanicLazy") || source.contains("booleanMechanicLazy"),
+                    "production call-site file uses lazy mechanic entry: " + relative);
+            check(!source.contains("ExtensionHooks.mechanic(") && !source.contains("ExtensionHooks.booleanMechanic(")
+                    && !source.contains("ExtensionHooks.intMechanic("),
+                    "production call-site file has no eager mechanic call: " + relative);
+        }
+    }
+
+    private static void snapshotRestoresCountersAndDiagnosticSequence() {
+        reset();
+        long compiledBefore = GeneCoreApi.mechanicCompilationCount();
+        int diagnosticsBefore = GeneCoreApi.mechanicDiagnostics().size();
+        Object snapshot = Stage05ReviewFixTestSupport.captureOverrideSnapshot();
+        run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(GeneCoreApi.mechanicCompilationCount() == compiledBefore + 1,
+                "probe execution increments compiled snapshot counter");
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        check(!ext.control(ExtensionDescriptor.builder("snap:bad", "snap", "1.0.0").targetSystem("mechanic").build(),
+                MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.TAKEOVER,
+                MechanicControlOptions.builder().replaces("snap:bad").build(),
+                ctx -> MechanicResult.takeover("x"), null), "probe invalid options rejected");
+        List<MechanicDiagnostic> probeDiagnostics = GeneCoreApi.mechanicDiagnostics();
+        check(probeDiagnostics.size() == diagnosticsBefore + 1, "probe diagnostic recorded");
+        long probeSequence = probeDiagnostics.get(probeDiagnostics.size() - 1).sequence();
+        Stage05ReviewFixTestSupport.restoreOverrideSnapshot(snapshot);
+        check(GeneCoreApi.mechanicCompilationCount() == compiledBefore,
+                "transaction snapshot restores compiled snapshot counter");
+        check(GeneCoreApi.mechanicDiagnostics().size() == diagnosticsBefore,
+                "transaction snapshot restores bounded diagnostics");
+        ExtensionDescriptor secondBad = ExtensionDescriptor.builder("snap:bad2", "snap", "1.0.0")
+                .targetSystem("mechanic").build();
+        check(!ext.control(secondBad, MechanicPoint.EMBRYO_PREVIEW, ExtensionMode.TAKEOVER,
+                MechanicControlOptions.builder().replaces("snap:bad2").build(),
+                ctx -> MechanicResult.takeover("x"), null), "second invalid options rejected after restore");
+        List<MechanicDiagnostic> afterRestore = GeneCoreApi.mechanicDiagnostics();
+        check(afterRestore.size() == diagnosticsBefore + 1
+                && afterRestore.get(afterRestore.size() - 1).sequence() == probeSequence,
+                "transaction snapshot restores diagnostic sequence monotonically");
     }
 
     private static void serverClientIsolationSourceCheck() throws IOException {

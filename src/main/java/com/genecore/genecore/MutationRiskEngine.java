@@ -58,9 +58,9 @@ public final class MutationRiskEngine {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("source", source == null ? "" : source);
         data.put("baseChance", base);
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.MUTATION_CHANCE,
-                source == null ? "" : source, data, base);
-        if (outcome.cancelled()) {
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.MUTATION_CHANCE,
+                source == null ? "" : source, data, () -> base);
+        if (outcome.failed() || outcome.cancelled()) {
             return 0.0D;
         }
         if (outcome.value() instanceof Number number) {
@@ -128,7 +128,6 @@ public final class MutationRiskEngine {
         String safeSource = source == null || source.isBlank() ? "unknown" : source;
         String safeSpecies = speciesId == null ? "" : speciesId;
         double chance = chanceForSource(safeSource);
-        Result base = resolveDefault(safeSpecies, genes, safeSource, chance, roll, pick);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("species", safeSpecies);
         data.put("genes", genes);
@@ -136,13 +135,18 @@ public final class MutationRiskEngine {
         data.put("roll", roll);
         data.put("pick", pick);
         data.put("chance", chance);
-        data.put("mutated", base.mutated());
-        data.put("geneId", base.geneId());
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.MUTATION_RESULT, safeSpecies, data, base);
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.MUTATION_RESULT, safeSpecies, data,
+                () -> resolveDefault(safeSpecies, genes, safeSource, chance, roll, pick));
+        if (outcome.failed()) {
+            return new Result(genes, 0.0D, false, "", safeSource);
+        }
         if (outcome.cancelled()) {
             return new Result(genes, chance, false, "", safeSource);
         }
-        return outcome.value() instanceof Result replaced ? replaced : base;
+        if (outcome.value() instanceof Result replaced) {
+            return replaced;
+        }
+        return resolveDefault(safeSpecies, genes, safeSource, chance, roll, pick);
     }
 
     private static Result resolveDefault(String speciesId, List<String> genes, String source, double chance,

@@ -6,6 +6,7 @@ import java.util.UUID;
 
 import javax.annotation.Nullable;
 
+import com.genecore.api.MechanicOutcome;
 import com.genecore.api.MechanicPoint;
 import com.genecore.compat.TextOverrides;
 import com.genecore.config.MachineEnergyConfig;
@@ -49,6 +50,10 @@ public abstract class AbstractMachineBlockEntity extends BlockEntity implements 
     public static final int DATA_CAPACITY = 3;
     public static final int DATA_STATUS = 4;
     public static final int DATA_COUNT = 5;
+    /** FAIL_CLOSED safe outcome: effectively never completes processing instead of using base time. */
+    public static final int FAIL_CLOSED_PROCESSING_TICKS = Integer.MAX_VALUE;
+    /** FAIL_CLOSED safe outcome: effectively requires impossible FE instead of using base energy. */
+    public static final int FAIL_CLOSED_CYCLE_ENERGY = Integer.MAX_VALUE;
 
     protected final MachineLayout layout;
     protected final ItemStackHandler inventory;
@@ -236,25 +241,65 @@ public abstract class AbstractMachineBlockEntity extends BlockEntity implements 
 
     /** Effective cycle time after global/per-machine speed multipliers and addon mechanic hooks. */
     protected int scaledTime(int baseTime) {
-        int base = EnergyBalanceMath.effectiveTime(this.energyMachineId(), baseTime, this.energySettings());
+        return resolveScaledTime(this.energyMachineId(), baseTime, this.energySettings());
+    }
+
+    static int resolveScaledTime(String machineId, int baseTime, EnergyBalance settings) {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("machine", this.energyMachineId());
+        data.put("machine", machineId);
         data.put("baseTime", baseTime);
-        data.put("scaledTime", base);
-        int hooked = ExtensionHooks.intMechanic(MechanicPoint.MACHINE_PROCESSING, this.energyMachineId(), data,
-                base, base);
+        final int[] holder = new int[] { Integer.MIN_VALUE };
+        java.util.function.Supplier<Integer> original = () -> {
+            if (holder[0] == Integer.MIN_VALUE) {
+                holder[0] = EnergyBalanceMath.effectiveTime(machineId, baseTime, settings);
+            }
+            return holder[0];
+        };
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.MACHINE_PROCESSING, machineId, data,
+                () -> original.get());
+        if (outcome.failed()) {
+            return FAIL_CLOSED_PROCESSING_TICKS;
+        }
+        int hooked;
+        if (outcome.cancelled()) {
+            hooked = original.get();
+        } else if (outcome.value() instanceof Number number) {
+            hooked = number.intValue();
+        } else {
+            hooked = original.get();
+        }
         return Math.max(1, hooked);
     }
 
     /** Total FE for a complete cycle after global/per-machine multipliers and addon mechanic hooks. */
     protected int effectiveCycleEnergy(net.minecraft.server.level.ServerLevel level, int baseTotalEnergy) {
-        int base = EnergyBalanceMath.scaledCycleEnergy(this.energyMachineId(), baseTotalEnergy, this.energySettings());
+        return resolveCycleEnergy(this.energyMachineId(), baseTotalEnergy, this.energySettings());
+    }
+
+    static int resolveCycleEnergy(String machineId, int baseTotalEnergy, EnergyBalance settings) {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("machine", this.energyMachineId());
+        data.put("machine", machineId);
         data.put("baseEnergy", baseTotalEnergy);
-        data.put("scaledEnergy", base);
-        int hooked = ExtensionHooks.intMechanic(MechanicPoint.MACHINE_ENERGY, this.energyMachineId(), data,
-                base, base);
+        final int[] holder = new int[] { Integer.MIN_VALUE };
+        java.util.function.Supplier<Integer> original = () -> {
+            if (holder[0] == Integer.MIN_VALUE) {
+                holder[0] = EnergyBalanceMath.scaledCycleEnergy(machineId, baseTotalEnergy, settings);
+            }
+            return holder[0];
+        };
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.MACHINE_ENERGY, machineId, data,
+                () -> original.get());
+        if (outcome.failed()) {
+            return FAIL_CLOSED_CYCLE_ENERGY;
+        }
+        int hooked;
+        if (outcome.cancelled()) {
+            hooked = original.get();
+        } else if (outcome.value() instanceof Number number) {
+            hooked = number.intValue();
+        } else {
+            hooked = original.get();
+        }
         return Math.max(0, hooked);
     }
 

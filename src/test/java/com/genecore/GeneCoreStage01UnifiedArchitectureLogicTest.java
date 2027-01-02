@@ -745,7 +745,8 @@ public final class GeneCoreStage01UnifiedArchitectureLogicTest {
         String runtime = read("src/main/java/com/genecore/genecore/PhenotypeRuntime.java");
         check(runtime.contains("EffectExecutorRegistry") && runtime.contains("executeCustomEffects"),
                 "runtime dispatches registered custom executors");
-        check(runtime.contains("ExtensionHooks.mechanic(MechanicPoint.ABILITY_EXECUTION"),
+        check(runtime.contains("ExtensionHooks.mechanicLazy(MechanicPoint.ABILITY_EXECUTION")
+                || runtime.contains("ExtensionHooks.mechanic(MechanicPoint.ABILITY_EXECUTION"),
                 "ability execution hook retained");
         String engine = read("src/main/java/com/genecore/genecore/ExpressionEngine.java");
         check(engine.contains("PhenotypeResolver.resolve") && engine.contains("AttributeEffectExecutor.apply")

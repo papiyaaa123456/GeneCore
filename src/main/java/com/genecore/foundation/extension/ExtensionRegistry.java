@@ -675,6 +675,7 @@ public final class ExtensionRegistry {
     /** Explicit uninstall variants: strict default rejects dependents, cascade removes them too. */
     public static boolean uninstall(String extensionId, boolean cascade) {
         List<String> purged = new ArrayList<>();
+        List<Long> purgedSequences = new ArrayList<>();
         List<String[]> removedOwners = new ArrayList<>();
         boolean removed;
         synchronized (ExtensionRegistry.class) {
@@ -697,6 +698,7 @@ public final class ExtensionRegistry {
                 if (removedEntry != null) {
                     removedEntry.state = ExtensionState.SHUTTING_DOWN;
                     purged.add(id);
+                    purgedSequences.add(removedEntry.sequence);
                     removedOwners.add(new String[] { id, removedEntry.descriptor.ownerModId() });
                     bump();
                     diagnostic("INFO", "EXTENSION_UNINSTALLED", source(removedEntry.descriptor), id);
@@ -719,8 +721,33 @@ public final class ExtensionRegistry {
                 }
             }
             ContributionRegistry.notifyLifecycleChanged();
+            // A concurrent register path may have re-created the descriptor while its purge tombstone
+            // rejected the contribution row. Roll back such dangling registrations so the extension
+            // never remains registered with zero contributions.
+            for (int i = 0; i < purged.size(); i++) {
+                cleanupDanglingAfterPurge(purged.get(i), purgedSequences.get(i));
+            }
         }
         return removed;
+    }
+
+    private static void cleanupDanglingAfterPurge(String extensionId, long removedSequence) {
+        // Lock order ContributionRegistry -> ExtensionRegistry matches contribution registration and
+        // prevents a ledger row from being created while the dangling entry is removed.
+        synchronized (ContributionRegistry.class) {
+            if (ContributionRegistry.hasExtensionRows(extensionId)) {
+                return;
+            }
+            synchronized (ExtensionRegistry.class) {
+                Entry current = ENTRIES.get(extensionId);
+                if (current != null && current.sequence > removedSequence) {
+                    ENTRIES.remove(extensionId);
+                    bump();
+                    diagnostic("INFO", "EXTENSION_UNINSTALL_DANGLING_CLEANED", extensionId,
+                            "removed dangling re-registration during purge: " + extensionId);
+                }
+            }
+        }
     }
 
     public static void registerUninstallListener(BiConsumer<String, String> listener) {

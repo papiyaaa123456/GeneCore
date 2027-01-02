@@ -162,18 +162,25 @@ public final class GeneCompatibilityRules {
         if (a == null || b == null || a.equals(b)) {
             return GeneCompatibility.NEUTRAL;
         }
-        CompatibilityRule declared = declaredConflict(a, b);
-        CompatibilityRule rule = CURATED_RULES.get(key(a, b));
-        GeneCompatibility base = declared != null ? GeneCompatibility.CONFLICT
-                : (rule == null ? GeneCompatibility.NEUTRAL : rule.relation());
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("geneA", a);
         data.put("geneB", b);
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.GENE_CONFLICT, a + "|" + b, data, base);
+        java.util.function.Supplier<GeneCompatibility> original = () -> {
+            CompatibilityRule declaredRule = declaredConflict(a, b);
+            CompatibilityRule curatedRule = CURATED_RULES.get(key(a, b));
+            return declaredRule != null ? GeneCompatibility.CONFLICT
+                    : (curatedRule == null ? GeneCompatibility.NEUTRAL : curatedRule.relation());
+        };
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.GENE_CONFLICT, a + "|" + b, data,
+                () -> original.get());
+        if (outcome.failed()) {
+            // FAIL_CLOSED: an unevaluable conflict rule must not silently look compatible/neutral.
+            return GeneCompatibility.CONFLICT;
+        }
         if (outcome.cancelled()) {
             return GeneCompatibility.NEUTRAL;
         }
-        return outcome.value() instanceof GeneCompatibility replaced ? replaced : base;
+        return outcome.value() instanceof GeneCompatibility replaced ? replaced : original.get();
     }
 
     public static boolean isConflict(String geneA, String geneB) {

@@ -361,7 +361,8 @@ public final class MechanicPipeline {
                 continue;
             }
 
-            if (mode == ExtensionMode.APPEND || mode == ExtensionMode.MODIFY) {
+            if (mode == ExtensionMode.APPEND || mode == ExtensionMode.MODIFY
+                    || (mode == ExtensionMode.REPLACE && entry.legacy())) {
                 if (!original.ensure(context, log)) {
                     originalFailed = true;
                     hadFailure = true;
@@ -391,6 +392,10 @@ public final class MechanicPipeline {
                     terminal = inline;
                     break;
                 }
+                if (mode == ExtensionMode.REPLACE) {
+                    // A failed REPLACE owns the call: lower contributions must not hijack recovery.
+                    break;
+                }
                 continue;
             }
             if (result.status() == MechanicStatus.FAILED) {
@@ -409,6 +414,10 @@ public final class MechanicPipeline {
                 Partial inline = tryInlineFallback(entry, context, log);
                 if (inline != null) {
                     terminal = inline;
+                    break;
+                }
+                if (mode == ExtensionMode.REPLACE) {
+                    // A failed REPLACE owns the call: lower contributions must not hijack recovery.
                     break;
                 }
                 continue;
@@ -493,7 +502,8 @@ public final class MechanicPipeline {
                 }
             } else if (mode == ExtensionMode.REPLACE) {
                 Object value = result.hasValue() ? result.value() : context.value();
-                if (!result.hasValue() && context.value() == null && !original.invoked && original.lazy) {
+                boolean explicitValue = result.hasValue();
+                if (!explicitValue && value == null && !original.invoked && original.lazy) {
                     if (original.ensure(context, log)) {
                         value = context.value();
                     } else {
@@ -504,7 +514,8 @@ public final class MechanicPipeline {
                 }
                 context.setValue(value);
                 context.addModifier(entry.extensionId());
-                if (originalFailed) {
+                boolean resolvedExplicitly = explicitValue || value != null;
+                if (originalFailed && !resolvedExplicitly) {
                     terminal = new Partial(MechanicStatus.FAILED, MechanicDecision.PASS, value,
                             entry.extensionId(), entry.hookId(), false, false, true, true);
                 } else {
@@ -843,7 +854,8 @@ public final class MechanicPipeline {
             MechanicDecision decision, Object value, String executor, String hookId, boolean defaultCalled,
             boolean allowLower, boolean fallbackTriggered) {
         context.setPhase(MechanicExecutionPhase.COMPLETED);
-        log.add(executor, "genecore", hookId, null, MechanicExecutionPhase.COMPLETED, status, "", false, 0L);
+        log.add(executor, context.completionOwnerModId(), hookId, null, MechanicExecutionPhase.COMPLETED,
+                status, "", false, 0L);
         context.setTrace(log.steps);
         List<String> errors = context.errors();
         String firstError = errors.isEmpty() ? "" : errors.get(0);

@@ -56,7 +56,8 @@ public record MechanicControlOptions(
 
     public boolean hasExplicitConstraints() {
         return !dependsOn.isEmpty() || !conflictsWith.isEmpty() || !replacesExtensionId.isEmpty()
-                || conflictPolicy != MechanicConflictPolicy.PREFER_HIGHEST;
+                || conflictPolicy != MechanicConflictPolicy.PREFER_HIGHEST
+                || failurePolicy != MechanicFailurePolicy.FALLBACK_TO_ORIGINAL;
     }
 
     public static Builder builder() {

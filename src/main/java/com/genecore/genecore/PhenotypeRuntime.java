@@ -114,16 +114,16 @@ public final class PhenotypeRuntime {
             return false;
         }
         ResolvedPhenotype phenotype = of(entity, profile);
-        boolean base = phenotype.isAbilityExecutable(abilityId);
-        if (!base) {
+        if (!phenotype.isAbilityExecutable(abilityId)) {
             return false;
         }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("species", speciesId(entity));
         data.put("ability", abilityId);
         data.put("executable", true);
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.ABILITY_EXECUTION, abilityId, data, true);
-        if (outcome.cancelled()) {
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.ABILITY_EXECUTION, abilityId, data,
+                () -> phenotype.isAbilityExecutable(abilityId));
+        if (outcome.failed() || outcome.cancelled()) {
             return false;
         }
         return !(outcome.value() instanceof Boolean replaced) || replaced;

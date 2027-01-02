@@ -104,18 +104,27 @@ public final class EmbryoEditorPreview {
 
     public static Result compute(String species, List<String> baseGenes, List<String> addedGenes) {
         String safeSpecies = species == null ? "" : species.trim();
-        Result base = computeDefault(safeSpecies, baseGenes, addedGenes);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("species", safeSpecies);
         data.put("baseGenes", baseGenes == null ? List.of() : List.copyOf(baseGenes));
         data.put("addedGenes", addedGenes == null ? List.of() : List.copyOf(addedGenes));
-        data.put("status", base.status().name());
-        data.put("genes", base.genes());
-        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.EMBRYO_PREVIEW, safeSpecies, data, base);
-        if (outcome.cancelled()) {
-            return base;
+        final Result[] originalResult = new Result[1];
+        java.util.function.Supplier<Result> original = () -> {
+            if (originalResult[0] == null) {
+                originalResult[0] = computeDefault(safeSpecies, baseGenes, addedGenes);
+            }
+            return originalResult[0];
+        };
+        MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.EMBRYO_PREVIEW, safeSpecies, data,
+                () -> original.get());
+        if (outcome.failed()) {
+            return new Result(Status.INVALID_INPUT, safeSpecies, List.of(), List.of(), List.of(), List.of(),
+                    List.of(), "", null);
         }
-        return outcome.value() instanceof Result replaced ? replaced : base;
+        if (outcome.cancelled()) {
+            return original.get();
+        }
+        return outcome.value() instanceof Result replaced ? replaced : original.get();
     }
 
     /**

@@ -141,11 +141,12 @@ public record Gene(
     }
 
     public boolean isCompatibleWith(String speciesId) {
-        boolean base = this.compatibleSpecies.isEmpty() || this.compatibleSpecies.contains(speciesId);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("gene", this.fullId());
         data.put("species", speciesId == null ? "" : speciesId);
-        return ExtensionHooks.booleanMechanic(MechanicPoint.GENE_COMPATIBILITY, this.fullId(), data, base, false);
+        return ExtensionHooks.booleanMechanicLazy(MechanicPoint.GENE_COMPATIBILITY, this.fullId(), data,
+                () -> this.compatibleSpecies.isEmpty() || this.compatibleSpecies.contains(speciesId),
+                false, false);
     }
 
     public boolean conflictsWith(String geneId) {

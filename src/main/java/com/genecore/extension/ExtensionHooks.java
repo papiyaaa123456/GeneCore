@@ -43,16 +43,59 @@ public final class ExtensionHooks {
 
     public static boolean booleanMechanic(MechanicPoint point, String targetId, Map<String, Object> data,
             boolean baseValue, boolean onCancel) {
+        return booleanMechanic(point, targetId, data, baseValue, onCancel, false);
+    }
+
+    /**
+     * Stage 05 review fix: explicit FAILED handling. FAIL_CLOSED outcomes never fall back to the
+     * normal base value; callers must distinguish cancellation ({@code onCancel}) from failure
+     * ({@code onFailed}).
+     */
+    public static boolean booleanMechanic(MechanicPoint point, String targetId, Map<String, Object> data,
+            boolean baseValue, boolean onCancel, boolean onFailed) {
         MechanicOutcome outcome = OverrideRegistry.runMechanic(point, targetId, data, baseValue);
+        if (outcome.failed()) {
+            return onFailed;
+        }
         if (outcome.cancelled()) {
             return onCancel;
         }
         return outcome.value() instanceof Boolean result ? result : baseValue;
     }
 
+    /** Lazy original-implementation boolean mechanic with distinct cancel and failure values. */
+    public static boolean booleanMechanicLazy(MechanicPoint point, String targetId, Map<String, Object> data,
+            Supplier<Boolean> originalImplementation, boolean onCancel, boolean onFailed) {
+        MechanicOutcome outcome = OverrideRegistry.runMechanicLazy(point, targetId, data,
+                originalImplementation == null ? null : originalImplementation::get);
+        if (outcome.failed()) {
+            return onFailed;
+        }
+        if (outcome.cancelled()) {
+            return onCancel;
+        }
+        if (outcome.value() instanceof Boolean result) {
+            return result;
+        }
+        return originalImplementation != null && Boolean.TRUE.equals(originalImplementation.get());
+    }
+
     public static int intMechanic(MechanicPoint point, String targetId, Map<String, Object> data, int baseValue,
             int onCancel) {
+        int onFailed = onCancel == baseValue ? 0 : onCancel;
+        return intMechanic(point, targetId, data, baseValue, onCancel, onFailed);
+    }
+
+    /**
+     * Stage 05 review fix: explicit FAILED handling. FAIL_CLOSED outcomes never return the normal
+     * base value.
+     */
+    public static int intMechanic(MechanicPoint point, String targetId, Map<String, Object> data, int baseValue,
+            int onCancel, int onFailed) {
         MechanicOutcome outcome = OverrideRegistry.runMechanic(point, targetId, data, baseValue);
+        if (outcome.failed()) {
+            return onFailed;
+        }
         if (outcome.cancelled()) {
             return onCancel;
         }

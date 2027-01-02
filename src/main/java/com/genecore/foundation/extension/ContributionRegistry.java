@@ -384,6 +384,16 @@ public final class ContributionRegistry {
         notifyChangeListeners();
     }
 
+    /** Lock-held probe used by lifecycle cleanup: true when the extension still owns any ledger row. */
+    static boolean hasExtensionRows(String extensionId) {
+        for (Entry entry : CONTRIBUTIONS.values()) {
+            if (!entry.removed && entry.extensionId.equals(extensionId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void runContributionCleanup(String contributionId) {
         for (Consumer<String> hook : CONTRIBUTION_CLEANUP_HOOKS) {
             try {

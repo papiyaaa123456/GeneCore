@@ -543,6 +543,10 @@ implements AddonContext {
             if (mode == null) {
                 return AddonSession.this.reject("INVALID_EXTENSION_MODE", "extension mode is required");
             }
+            if (mode == ExtensionMode.WRAP) {
+                return AddonSession.this.reject("INVALID_MECHANIC_CONTROL",
+                        "mode wrap must be registered via wrap()");
+            }
             if (descriptor.replacementPolicy() == ExtensionReplacementPolicy.ADDITIVE_ONLY
                     && !mode.isAdditiveOnly()) {
                 return AddonSession.this.reject("EXTENSION_POLICY_DENIED",

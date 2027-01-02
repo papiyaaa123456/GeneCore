@@ -28,16 +28,29 @@ public final class AppearanceResolver {
         ExpressionInput safeInput = input == null ? ExpressionInput.of("", null, "adult", 1.0f) : input;
         List<PhenotypeDiagnostic> diagnostics = new ArrayList<>();
         String species = safeInput.speciesId();
-        SpeciesAppearanceAdapterSpec adapter = AppearanceAdapterRegistry.resolveSpec(species);
+        final SpeciesAppearanceAdapterSpec[] adapterHolder = new SpeciesAppearanceAdapterSpec[1];
+        java.util.function.Supplier<SpeciesAppearanceAdapterSpec> original = () -> {
+            if (adapterHolder[0] == null) {
+                adapterHolder[0] = AppearanceAdapterRegistry.resolveSpec(species);
+            }
+            return adapterHolder[0];
+        };
         Map<String, Object> adapterData = new LinkedHashMap<>();
         adapterData.put("species", species);
-        adapterData.put("adapter", adapter);
-        MechanicOutcome adapterOutcome = ExtensionHooks.mechanic(MechanicPoint.APPEARANCE_ADAPTATION,
-                species, adapterData, adapter);
-        if (adapterOutcome.cancelled()) {
+        MechanicOutcome adapterOutcome = ExtensionHooks.mechanicLazy(MechanicPoint.APPEARANCE_ADAPTATION,
+                species, adapterData, () -> original.get());
+        SpeciesAppearanceAdapterSpec adapter;
+        if (adapterOutcome.failed()) {
+            adapter = SpeciesAppearanceAdapterSpec.fallback();
+            diagnostics.add(new PhenotypeDiagnostic("MECHANIC_FAILED", "appearance_adapter",
+                    "default appearance adapter resolution failed under FAIL_CLOSED; using conservative fallback",
+                    species));
+        } else if (adapterOutcome.cancelled()) {
             adapter = SpeciesAppearanceAdapterSpec.fallback();
         } else if (adapterOutcome.value() instanceof SpeciesAppearanceAdapterSpec replacedAdapter) {
             adapter = replacedAdapter;
+        } else {
+            adapter = original.get();
         }
         if (!species.isEmpty() && !AppearanceAdapterRegistry.isRegistered(species)) {
             diagnostics.add(new PhenotypeDiagnostic("APPEARANCE_ADAPTER_MISSING", species,

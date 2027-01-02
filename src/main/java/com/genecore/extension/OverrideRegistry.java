@@ -290,40 +290,16 @@ public final class OverrideRegistry {
                 || replacement == null || replacement.isBlank()) {
             return false;
         }
-        removeTrackedTextureContributions(descriptor.extensionId(), target, targetKey);
+        // Register the new contribution first: if registration fails (for example the extension is no
+        // longer registered), the existing physical entry and its ledger row stay untouched.
         String contributionId = ContributionRegistry.register(descriptor, "texture",
                 "texture_override", target.name() + ":" + targetKey, priority);
         if (contributionId.isEmpty()) {
             return false;
         }
         registerTrackedTexture(descriptor.ownerModId(), order, target, targetKey, replacement,
-                priority, descriptor.extensionId(), contributionId);
+                priority, descriptor.extensionId(), contributionId, true);
         return true;
-    }
-
-    private static void removeTrackedTextureContributions(String extensionId, TextureTarget target,
-            String targetKey) {
-        Map<String, List<TextureEntry>> byKey = TEXTURES.get(target);
-        List<TextureEntry> entries = byKey == null ? null : byKey.get(targetKey);
-        if (entries == null) {
-            return;
-        }
-        ArrayList<String> stale = new ArrayList<>();
-        entries.removeIf(existing -> {
-            if (existing.extensionId().equals(extensionId)) {
-                if (!existing.contributionId().isEmpty()) {
-                    stale.add(existing.contributionId());
-                }
-                return true;
-            }
-            return false;
-        });
-        for (String contributionId : stale) {
-            ContributionRegistry.uninstallContribution(contributionId);
-        }
-        if (entries.isEmpty()) {
-            byKey.remove(targetKey);
-        }
     }
 
     static synchronized void registerDescription(String owner, int order, String translationKey, String text,
@@ -378,32 +354,14 @@ public final class OverrideRegistry {
         if (descriptor == null || translationKey == null || translationKey.isBlank() || text == null) {
             return false;
         }
-        List<DescriptionEntry> entries = DESCRIPTIONS.get(translationKey);
-        if (entries != null) {
-            ArrayList<String> stale = new ArrayList<>();
-            entries.removeIf(existing -> {
-                if (existing.extensionId().equals(descriptor.extensionId())) {
-                    if (!existing.contributionId().isEmpty()) {
-                        stale.add(existing.contributionId());
-                    }
-                    return true;
-                }
-                return false;
-            });
-            for (String contributionId : stale) {
-                ContributionRegistry.uninstallContribution(contributionId);
-            }
-            if (entries.isEmpty()) {
-                DESCRIPTIONS.remove(translationKey);
-            }
-        }
+        // Register the new contribution first so a rejected registration cannot delete the old entry/row.
         String contributionId = ContributionRegistry.register(descriptor, "description",
                 "description_override", translationKey, priority);
         if (contributionId.isEmpty()) {
             return false;
         }
         registerTrackedDescription(descriptor.ownerModId(), order, translationKey, text,
-                priority, descriptor.extensionId(), contributionId);
+                priority, descriptor.extensionId(), contributionId, true);
         return true;
     }
 
@@ -468,6 +426,11 @@ public final class OverrideRegistry {
         if (descriptor == null || point == null || mode == null) {
             recordDiagnostic("INVALID_MECHANIC_CONTROL", point, descriptor == null ? "" : descriptor.extensionId(),
                     "descriptor, mechanic point and mode are required");
+            return false;
+        }
+        if (mode == ExtensionMode.WRAP) {
+            recordDiagnostic("INVALID_MECHANIC_CONTROL", point, descriptor.extensionId(),
+                    "mode wrap must be registered via wrap()");
             return false;
         }
         if (!validOptions(descriptor, effectiveOptions)) {
@@ -750,12 +713,16 @@ public final class OverrideRegistry {
         private final long mechanicVersion;
         private final long sequence;
         private final long externalOrderSequence;
+        private final long compiledCount;
+        private final long compiledBuildNanos;
+        private final long diagnosticSequence;
 
         private Snapshot(Map<TextureTarget, Map<String, List<TextureEntry>>> textures,
                 Map<String, List<DescriptionEntry>> descriptions, Map<MechanicPoint, List<MechanicEntry>> mechanics,
                 Map<MechanicPoint, List<WrapperEntry>> wrappers, List<MechanicTrace> trace,
                 List<MechanicTraceStep> traceSteps, List<MechanicDiagnostic> diagnostics, int hookErrors,
-                long mechanicVersion, long sequence, long externalOrderSequence) {
+                long mechanicVersion, long sequence, long externalOrderSequence, long compiledCount,
+                long compiledBuildNanos, long diagnosticSequence) {
             this.textures = new EnumMap<>(TextureTarget.class);
             for (Map.Entry<TextureTarget, Map<String, List<TextureEntry>>> entry : textures.entrySet()) {
                 Map<String, List<TextureEntry>> copy = new HashMap<>();
@@ -783,13 +750,17 @@ public final class OverrideRegistry {
             this.mechanicVersion = mechanicVersion;
             this.sequence = sequence;
             this.externalOrderSequence = externalOrderSequence;
+            this.compiledCount = compiledCount;
+            this.compiledBuildNanos = compiledBuildNanos;
+            this.diagnosticSequence = diagnosticSequence;
         }
     }
 
     static synchronized Snapshot snapshotState() {
         return new Snapshot(TEXTURES, DESCRIPTIONS, MECHANICS, WRAPPERS, List.copyOf(TRACE),
                 List.copyOf(TRACE_STEPS), List.copyOf(DIAGNOSTICS), hookErrors, mechanicVersion,
-                SEQUENCE.get(), EXTERNAL_ORDER_SEQUENCE.get());
+                SEQUENCE.get(), EXTERNAL_ORDER_SEQUENCE.get(), compiledCount, compiledBuildNanos,
+                DIAGNOSTIC_SEQUENCE.get());
     }
 
     static synchronized void restoreState(Snapshot snapshot) {
@@ -827,6 +798,9 @@ public final class OverrideRegistry {
         mechanicVersion = snapshot.mechanicVersion;
         SEQUENCE.set(snapshot.sequence);
         EXTERNAL_ORDER_SEQUENCE.set(snapshot.externalOrderSequence);
+        compiledCount = snapshot.compiledCount;
+        compiledBuildNanos = snapshot.compiledBuildNanos;
+        DIAGNOSTIC_SEQUENCE.set(snapshot.diagnosticSequence);
         ExpressionCache.shared().clear();
     }
 
@@ -1174,9 +1148,20 @@ public final class OverrideRegistry {
                 boolean active = active(wrapper);
                 MechanicControlState state;
                 String detail;
+                String wrapperKey = wrapper.extensionId() + "#" + wrapper.extensionId() + "#"
+                        + ExtensionMode.WRAP.name();
                 if (!active) {
                     state = MechanicControlState.DISABLED;
                     detail = "wrapper_inactive";
+                } else if (suppressedByExtension.containsKey(wrapperKey)) {
+                    MechanicSuppressed suppressed = suppressedByExtension.get(wrapperKey);
+                    if (suppressed.reason().startsWith("DEPENDENCY_INACTIVE")) {
+                        state = MechanicControlState.DEPENDENCY_INACTIVE;
+                    } else {
+                        state = suppressed.conflict() ? MechanicControlState.CONFLICT
+                                : MechanicControlState.SUPPRESSED;
+                    }
+                    detail = suppressed.reason();
                 } else if (!takeoverWinner.isEmpty()) {
                     state = MechanicControlState.SUPPRESSED;
                     detail = "TAKEOVER_ABSOLUTE:" + takeoverWinner;

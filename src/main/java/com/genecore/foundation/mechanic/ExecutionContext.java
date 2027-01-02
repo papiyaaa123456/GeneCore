@@ -50,6 +50,7 @@ public class ExecutionContext {
     private MechanicExecutionPhase phase = MechanicExecutionPhase.CREATED;
     private String currentExtensionId = "genecore";
     private String currentOwnerModId = "genecore";
+    private String completionOwnerModId = "genecore";
     private String currentHookId = "";
     private ExtensionMode currentMode;
     private boolean allowLower = true;
@@ -268,8 +269,17 @@ public class ExecutionContext {
     void setActor(String extensionId, String ownerModId, String hookId, ExtensionMode mode) {
         this.currentExtensionId = extensionId == null ? "" : extensionId;
         this.currentOwnerModId = ownerModId == null ? "" : ownerModId;
+        if (!this.currentOwnerModId.isBlank()) {
+            this.completionOwnerModId = this.currentOwnerModId;
+        }
         this.currentHookId = hookId == null ? "" : hookId;
         this.currentMode = mode;
+    }
+
+    /** Actual owner of the last invoked actor (used by COMPLETED trace metadata). */
+    String completionOwnerModId() {
+        return this.completionOwnerModId == null || this.completionOwnerModId.isBlank()
+                ? "genecore" : this.completionOwnerModId;
     }
 
     void clearActor() {
