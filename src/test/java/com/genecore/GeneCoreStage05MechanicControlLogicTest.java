@@ -67,6 +67,7 @@ import com.genecore.genecore.Gene;
 import com.genecore.genecore.GeneCatalog;
 import com.genecore.genecore.MutationRiskEngine;
 import com.genecore.genecore.SampleExtractionLogic;
+import com.genecore.genecore.Stage05SampleExtractionTestSupport;
 import com.genecore.machine.AbstractMachineBlockEntity;
 import com.genecore.machine.Stage05MachineTestSupport;
 
@@ -108,6 +109,9 @@ public final class GeneCoreStage05MechanicControlLogicTest {
         structuredOverrideRollbackOnRegistrationFailure();
         lazyCallSitesSkipOriginalOnTakeover();
         snapshotRestoresCountersAndDiagnosticSequence();
+        preFailureConflictReportsDependencyInactiveWrapper();
+        sampleExtractionLazyOriginalInvocationCounts();
+        legacyIntMechanicFailedNeverReturnsBase();
         reset();
         System.out.println("Stage 05 Mechanic Control Logic: " + checks + " checks passed");
     }
@@ -1585,6 +1589,189 @@ public final class GeneCoreStage05MechanicControlLogicTest {
         check(afterRestore.size() == diagnosticsBefore + 1
                 && afterRestore.get(afterRestore.size() - 1).sequence() == probeSequence,
                 "transaction snapshot restores diagnostic sequence monotonically");
+    }
+
+    private static void preFailureConflictReportsDependencyInactiveWrapper() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        check(ext.control(ext("probe:conflict-a", "probe", 50), MechanicPoint.EMBRYO_PREVIEW,
+                ExtensionMode.TAKEOVER, MechanicControlOptions.builder()
+                        .conflictPolicy(MechanicConflictPolicy.FAIL_CLOSED)
+                        .conflictsWith("probe:conflict-b").build(),
+                ctx -> MechanicResult.takeover("conflict-a"), null),
+                "FAIL_CLOSED conflict-a TAKEOVER registers");
+        check(ext.control(ext("probe:conflict-b", "probe", 40), MechanicPoint.EMBRYO_PREVIEW,
+                ExtensionMode.TAKEOVER, ctx -> MechanicResult.takeover("conflict-b"), null),
+                "conflict-b TAKEOVER registers");
+        AtomicInteger wrapperCalls = new AtomicInteger();
+        check(ext.wrap(ext("probe:dep-wrap", "probe", 30), MechanicPoint.EMBRYO_PREVIEW,
+                MechanicControlOptions.builder().dependsOn("probe:missing").build(), new MechanicWrapper() {
+                    @Override public MechanicResult before(MechanicContext context) {
+                        wrapperCalls.incrementAndGet();
+                        return MechanicResult.pass();
+                    }
+
+                    @Override public Object after(MechanicContext context, Object result) {
+                        wrapperCalls.incrementAndGet();
+                        return result;
+                    }
+                }), "dependency-gated WRAP registers for preFailure test");
+
+        MechanicOutcome outcome = run(MechanicPoint.EMBRYO_PREVIEW, "base");
+        check(outcome.status() == MechanicStatus.FAILED && outcome.failed()
+                && !outcome.cancelled() && !outcome.disabled()
+                && outcome.error().contains("MECHANIC_CONFLICT")
+                && outcome.executor().equals("genecore:compiler"),
+                "preFailure conflict outcome remains FAILED with compiler executor and conflict error");
+        check(wrapperCalls.get() == 0,
+                "preFailure conflict does not execute dependency-gated WRAP before/after");
+        List<MechanicControllerInfo> controllers = GeneCoreApi.mechanicControllers(MechanicPoint.EMBRYO_PREVIEW);
+        List<MechanicControllerInfo> depWrapInfos = controllers.stream()
+                .filter(info -> info.extensionId().equals("probe:dep-wrap")).toList();
+        check(depWrapInfos.size() == 1 && depWrapInfos.get(0).state() == MechanicControlState.DEPENDENCY_INACTIVE
+                && depWrapInfos.get(0).detail().contains("probe:missing")
+                && !depWrapInfos.get(0).controller(),
+                "preFailure conflict still reports dependency-gated WRAP as DEPENDENCY_INACTIVE: " + depWrapInfos);
+        MechanicControllerInfo conflictA = controllers.stream()
+                .filter(info -> info.extensionId().equals("probe:conflict-a")).findFirst().orElse(null);
+        MechanicControllerInfo conflictB = controllers.stream()
+                .filter(info -> info.extensionId().equals("probe:conflict-b")).findFirst().orElse(null);
+        check(conflictA != null && conflictA.state() == MechanicControlState.SUPPRESSED
+                && conflictB != null && conflictB.state() == MechanicControlState.SUPPRESSED,
+                "preFailure conflict keeps both conflict participants SUPPRESSED");
+    }
+
+    private static void sampleExtractionLazyOriginalInvocationCounts() {
+        AtomicInteger calls = new AtomicInteger();
+        Stage05SampleExtractionTestSupport.setOriginalInvocationObserver(mode -> calls.incrementAndGet());
+        try {
+            // Successful TAKEOVER: both SampleExtractionLogic paths must not invoke the supplier after the pipeline.
+            reset();
+            ExtensionOverrides ext = GeneCoreApi.extensions();
+            check(ext.control(ext("sample:takeover", "sample", 50), MechanicPoint.SAMPLE_EXTRACTION,
+                    ExtensionMode.TAKEOVER, ctx -> MechanicResult.takeover(List.of("crystal"))),
+                    "SAMPLE_EXTRACTION TAKEOVER registers for supplier-count test");
+            calls.set(0);
+            List<String> takeoverExtra = SampleExtractionLogic.extraGeneIds("minecraft:chicken",
+                    List.of("glow"), List.of());
+            int takeoverExtraCalls = calls.get();
+            check(takeoverExtra.equals(List.of("crystal")) && takeoverExtraCalls == 0,
+                    "extraGeneIds TAKEOVER does not invoke original supplier after pipeline: " + takeoverExtraCalls);
+            calls.set(0);
+            Set<String> takeoverGuaranteed = SampleExtractionLogic.guaranteedGeneIds("minecraft:chicken",
+                    List.of("glow"));
+            int takeoverGuaranteedCalls = calls.get();
+            check(takeoverGuaranteed.equals(Set.of("crystal")) && takeoverGuaranteedCalls == 0,
+                    "guaranteedGeneIds TAKEOVER does not invoke original supplier after pipeline: "
+                            + takeoverGuaranteedCalls);
+
+            // Successful REPLACE: both paths must not invoke the supplier after the pipeline.
+            reset();
+            ext = GeneCoreApi.extensions();
+            check(ext.control(ext("sample:replace", "sample", 50), MechanicPoint.SAMPLE_EXTRACTION,
+                    ExtensionMode.REPLACE, ctx -> MechanicResult.replace(List.of("crystal"))),
+                    "SAMPLE_EXTRACTION REPLACE registers for supplier-count test");
+            calls.set(0);
+            List<String> replaceExtra = SampleExtractionLogic.extraGeneIds("minecraft:chicken",
+                    List.of("glow"), List.of());
+            int replaceExtraCalls = calls.get();
+            check(replaceExtra.equals(List.of("crystal")) && replaceExtraCalls == 0,
+                    "extraGeneIds REPLACE does not invoke original supplier after pipeline: " + replaceExtraCalls);
+            calls.set(0);
+            Set<String> replaceGuaranteed = SampleExtractionLogic.guaranteedGeneIds("minecraft:chicken",
+                    List.of("glow"));
+            int replaceGuaranteedCalls = calls.get();
+            check(replaceGuaranteed.equals(Set.of("crystal")) && replaceGuaranteedCalls == 0,
+                    "guaranteedGeneIds REPLACE does not invoke original supplier after pipeline: "
+                            + replaceGuaranteedCalls);
+
+            // Default path: original supplier is invoked exactly once by the pipeline (not again afterwards).
+            reset();
+            calls.set(0);
+            List<String> defaultExtra = SampleExtractionLogic.extraGeneIds("minecraft:chicken",
+                    List.of("glow"), List.of());
+            int defaultExtraCalls = calls.get();
+            check(defaultExtra.equals(List.of("glow")) && defaultExtraCalls == 1,
+                    "extraGeneIds default path invokes original supplier exactly once: " + defaultExtraCalls);
+            calls.set(0);
+            Set<String> defaultGuaranteed = SampleExtractionLogic.guaranteedGeneIds("minecraft:chicken",
+                    List.of("glow"));
+            int defaultGuaranteedCalls = calls.get();
+            check(defaultGuaranteed.equals(Set.of("glow")) && defaultGuaranteedCalls == 1,
+                    "guaranteedGeneIds default path invokes original supplier exactly once: "
+                            + defaultGuaranteedCalls);
+
+            // CANCELLED: empty result and no original supplier invocation.
+            reset();
+            ext = GeneCoreApi.extensions();
+            check(ext.control(ext("sample:cancel", "sample", 50), MechanicPoint.SAMPLE_EXTRACTION,
+                    ExtensionMode.CANCEL, null), "SAMPLE_EXTRACTION CANCEL registers for supplier-count test");
+            calls.set(0);
+            List<String> cancelExtra = SampleExtractionLogic.extraGeneIds("minecraft:chicken",
+                    List.of("glow"), List.of());
+            Set<String> cancelGuaranteed = SampleExtractionLogic.guaranteedGeneIds("minecraft:chicken",
+                    List.of("glow"));
+            check(cancelExtra.isEmpty() && cancelGuaranteed.isEmpty() && calls.get() == 0,
+                    "CANCELLED sample extraction returns empty collections without invoking original supplier");
+
+            // FAILED (FAIL_CLOSED): empty result and no original supplier invocation.
+            reset();
+            ext = GeneCoreApi.extensions();
+            check(ext.control(ext("sample:failed", "sample", 50), MechanicPoint.SAMPLE_EXTRACTION,
+                    ExtensionMode.TAKEOVER, failClosedOptions(),
+                    ctx -> MechanicResult.failed("sample-forced-failure"), null),
+                    "SAMPLE_EXTRACTION FAIL_CLOSED failure registers for supplier-count test");
+            calls.set(0);
+            List<String> failedExtra = SampleExtractionLogic.extraGeneIds("minecraft:chicken",
+                    List.of("glow"), List.of());
+            Set<String> failedGuaranteed = SampleExtractionLogic.guaranteedGeneIds("minecraft:chicken",
+                    List.of("glow"));
+            check(failedExtra.isEmpty() && failedGuaranteed.isEmpty() && calls.get() == 0,
+                    "FAILED sample extraction returns empty collections without invoking original supplier");
+
+            // Non-collection hook value still falls back to the original supplier once.
+            reset();
+            ext = GeneCoreApi.extensions();
+            check(ext.control(ext("sample:invalid", "sample", 50), MechanicPoint.SAMPLE_EXTRACTION,
+                    ExtensionMode.REPLACE, ctx -> MechanicResult.replace("not-a-collection")),
+                    "SAMPLE_EXTRACTION non-collection REPLACE registers for fallback test");
+            calls.set(0);
+            List<String> fallbackExtra = SampleExtractionLogic.extraGeneIds("minecraft:chicken",
+                    List.of("glow"), List.of());
+            int fallbackExtraCalls = calls.get();
+            calls.set(0);
+            Set<String> fallbackGuaranteed = SampleExtractionLogic.guaranteedGeneIds("minecraft:chicken",
+                    List.of("glow"));
+            int fallbackGuaranteedCalls = calls.get();
+            check(fallbackExtra.equals(List.of("glow")) && fallbackExtraCalls == 1
+                    && fallbackGuaranteed.equals(Set.of("glow")) && fallbackGuaranteedCalls == 1,
+                    "non-collection outcome falls back to original supplier exactly once per path");
+        } finally {
+            Stage05SampleExtractionTestSupport.setOriginalInvocationObserver(null);
+        }
+    }
+
+    private static void legacyIntMechanicFailedNeverReturnsBase() {
+        reset();
+        ExtensionOverrides ext = GeneCoreApi.extensions();
+        check(ext.control(ext("intfail:legacy", "intfail", 50), MechanicPoint.MACHINE_PROCESSING,
+                ExtensionMode.REPLACE, failClosedOptions(),
+                ctx -> MechanicResult.failed("forced-int-failure"), null),
+                "FAIL_CLOSED int failure hook registers");
+        int zeroZero = ExtensionHooks.intMechanic(MechanicPoint.MACHINE_PROCESSING, "target", Map.of(), 0, 0);
+        check(zeroZero == Integer.MIN_VALUE && zeroZero != 0,
+                "legacy intMechanic FAILED base=0 onCancel=0 returns non-base Integer.MIN_VALUE sentinel: " + zeroZero);
+        int equalNonZero = ExtensionHooks.intMechanic(MechanicPoint.MACHINE_PROCESSING, "target", Map.of(),
+                200, 200);
+        check(equalNonZero == 0 && equalNonZero != 200,
+                "legacy intMechanic FAILED base=200 onCancel=200 returns 0 (non-base): " + equalNonZero);
+        int zeroSeven = ExtensionHooks.intMechanic(MechanicPoint.MACHINE_PROCESSING, "target", Map.of(), 0, 7);
+        check(zeroSeven == 7 && zeroSeven != 0,
+                "legacy intMechanic FAILED base=0 onCancel=7 returns 7: " + zeroSeven);
+        int twoHundredZero = ExtensionHooks.intMechanic(MechanicPoint.MACHINE_PROCESSING, "target", Map.of(),
+                200, 0);
+        check(twoHundredZero == 0 && twoHundredZero != 200,
+                "legacy intMechanic FAILED base=200 onCancel=0 returns 0: " + twoHundredZero);
     }
 
     private static void serverClientIsolationSourceCheck() throws IOException {

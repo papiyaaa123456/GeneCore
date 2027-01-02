@@ -157,6 +157,9 @@ public final class MechanicCompiler {
             }
         }
         if (!preFailure.isEmpty()) {
+            // P3-1: even when compilation fails closed, dependency-gated WRAP entries must still be
+            // reported as DEPENDENCY_INACTIVE (never ACTIVE) without making them executable.
+            gateWrappers(activeWrappers, extensionActive, suppressed);
             return new CompiledPoint(List.of(), List.of(), suppressed, conflicts, preFailure, preFailureCode, "");
         }
 
@@ -194,19 +197,8 @@ public final class MechanicCompiler {
         // 5. TAKEOVER is exclusive control: highest deterministic TAKEOVER wins and suppresses everything,
         //    including wrappers and higher-priority ordinary contributions. FALLBACK entries stay available
         //    solely for recovery if the winning TAKEOVER fails.
-        ArrayList<MechanicWrapperBinding> dependencyOkWrappers = new ArrayList<>();
-        if (activeWrappers != null) {
-            for (MechanicWrapperBinding wrapper : activeWrappers) {
-                String unmet = unmetDependency(wrapper, extensionActive);
-                if (!unmet.isEmpty()) {
-                    suppressed.add(new MechanicSuppressed(wrapper.extensionId(), wrapper.ownerModId(),
-                            wrapper.hookId(), ExtensionMode.WRAP, wrapper.priority(),
-                            wrapper.registrationSequence(), "DEPENDENCY_INACTIVE:" + unmet, false));
-                } else {
-                    dependencyOkWrappers.add(wrapper);
-                }
-            }
-        }
+        ArrayList<MechanicWrapperBinding> dependencyOkWrappers = gateWrappers(activeWrappers, extensionActive,
+                suppressed);
         MechanicContribution takeoverWinner = null;
         for (MechanicContribution contribution : remaining) {
             if (contribution.mode() == ExtensionMode.TAKEOVER) {
@@ -253,6 +245,24 @@ public final class MechanicCompiler {
             }
         }
         return "";
+    }
+
+    private static ArrayList<MechanicWrapperBinding> gateWrappers(List<MechanicWrapperBinding> activeWrappers,
+            Predicate<String> extensionActive, List<MechanicSuppressed> suppressed) {
+        ArrayList<MechanicWrapperBinding> dependencyOkWrappers = new ArrayList<>();
+        if (activeWrappers != null) {
+            for (MechanicWrapperBinding wrapper : activeWrappers) {
+                String unmet = unmetDependency(wrapper, extensionActive);
+                if (!unmet.isEmpty()) {
+                    suppressed.add(new MechanicSuppressed(wrapper.extensionId(), wrapper.ownerModId(),
+                            wrapper.hookId(), ExtensionMode.WRAP, wrapper.priority(),
+                            wrapper.registrationSequence(), "DEPENDENCY_INACTIVE:" + unmet, false));
+                } else {
+                    dependencyOkWrappers.add(wrapper);
+                }
+            }
+        }
+        return dependencyOkWrappers;
     }
 
     private static String unmetDependency(MechanicWrapperBinding wrapper, Predicate<String> extensionActive) {

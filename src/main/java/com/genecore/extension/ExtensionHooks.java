@@ -27,8 +27,14 @@ public final class ExtensionHooks {
     }
 
     /**
-     * Stage 05 lazy original-implementation overload: the supplier is only invoked when the
-     * original/default path is actually needed (successful TAKEOVER/REPLACE/CANCEL/DISABLE skip it).
+     * Stage 05 lazy original-implementation overload. The pipeline itself does not invoke the
+     * supplier for TAKEOVER/REPLACE/CANCEL/DISABLE; it is invoked only when the original/default
+     * path is actually needed inside the pipeline. Call sites that preserve the legacy
+     * CANCELLED/DISABLED behavior of returning the original base may still call their own supplier
+     * explicitly after the pipeline returns (GenomeInheritance.inherit,
+     * EmbryoEditorPreview.compute, AbstractMachineBlockEntity.resolveScaledTime/resolveCycleEnergy,
+     * PhenotypeResolver.resolve); SampleExtractionLogic's extra/guaranteed paths do not re-invoke
+     * the original supplier on any non-recovery path.
      */
     public static MechanicOutcome mechanicLazy(MechanicPoint point, String targetId, Map<String, Object> data,
             Supplier<Object> originalImplementation) {
@@ -80,15 +86,27 @@ public final class ExtensionHooks {
         return originalImplementation != null && Boolean.TRUE.equals(originalImplementation.get());
     }
 
+    /**
+     * Legacy overload kept for compatibility. On FAILED it never returns the base value:
+     * {@code onCancel != baseValue -> onCancel}; equal non-zero -> {@code 0}; equal zero
+     * ({@code baseValue == 0 && onCancel == 0}) -> {@code Integer.MIN_VALUE} sentinel (still never 0).
+     * New callers should use {@link #intMechanic(MechanicPoint, String, Map, int, int, int)} with an
+     * explicit {@code onFailed} value.
+     */
     public static int intMechanic(MechanicPoint point, String targetId, Map<String, Object> data, int baseValue,
             int onCancel) {
-        int onFailed = onCancel == baseValue ? 0 : onCancel;
+        int onFailed;
+        if (onCancel != baseValue) {
+            onFailed = onCancel;
+        } else {
+            onFailed = baseValue == 0 ? Integer.MIN_VALUE : 0;
+        }
         return intMechanic(point, targetId, data, baseValue, onCancel, onFailed);
     }
 
     /**
      * Stage 05 review fix: explicit FAILED handling. FAIL_CLOSED outcomes never return the normal
-     * base value.
+     * base value. This overload honors the caller-supplied {@code onFailed} exactly.
      */
     public static int intMechanic(MechanicPoint point, String targetId, Map<String, Object> data, int baseValue,
             int onCancel, int onFailed) {

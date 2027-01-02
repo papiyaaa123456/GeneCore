@@ -26,7 +26,26 @@ import com.genecore.extension.ExtensionHooks;
  * exactly as before.</p>
  */
 public final class SampleExtractionLogic {
+    private static final ThreadLocal<java.util.function.Consumer<String>> ORIGINAL_INVOCATION_OBSERVER =
+            new ThreadLocal<>();
+
     private SampleExtractionLogic() {
+    }
+
+    /** Package-visible test hook observing actual original-supplier invocations in this class. */
+    static void setOriginalInvocationObserverForTests(java.util.function.Consumer<String> observer) {
+        if (observer == null) {
+            ORIGINAL_INVOCATION_OBSERVER.remove();
+        } else {
+            ORIGINAL_INVOCATION_OBSERVER.set(observer);
+        }
+    }
+
+    private static void notifyOriginalInvocation(String mode) {
+        java.util.function.Consumer<String> observer = ORIGINAL_INVOCATION_OBSERVER.get();
+        if (observer != null) {
+            observer.accept(mode);
+        }
     }
 
     /** Natural catalog gene ids for a species, normalized; empty for null/unknown species. */
@@ -56,13 +75,20 @@ public final class SampleExtractionLogic {
         data.put("species", safeSpecies);
         data.put("storedGenes", storedGenes == null ? List.of() : List.copyOf(storedGenes));
         data.put("baseGenes", List.copyOf(base));
-        java.util.function.Supplier<List<String>> original = () -> computeExtraGeneIds(storedGenes, natural, base);
+        java.util.function.Supplier<List<String>> original = () -> {
+            notifyOriginalInvocation("extra");
+            return computeExtraGeneIds(storedGenes, natural, base);
+        };
         MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.SAMPLE_EXTRACTION, safeSpecies, data,
                 original::get);
         if (outcome.failed() || outcome.cancelled()) {
             return List.of();
         }
-        return normalizeCollection(outcome.value(), original.get());
+        Object value = outcome.value();
+        if (value instanceof Collection<?>) {
+            return normalizeCollection(value, List.of());
+        }
+        return normalizeCollection(value, original.get());
     }
 
     private static List<String> computeExtraGeneIds(Collection<String> storedGenes, Set<String> natural,
@@ -96,14 +122,20 @@ public final class SampleExtractionLogic {
         data.put("mode", "guaranteed");
         data.put("species", safeSpecies);
         data.put("storedGenes", storedGenes == null ? List.of() : List.copyOf(storedGenes));
-        java.util.function.Supplier<Set<String>> original = () -> computeGuaranteedGeneIds(storedGenes, natural);
+        java.util.function.Supplier<Set<String>> original = () -> {
+            notifyOriginalInvocation("guaranteed");
+            return computeGuaranteedGeneIds(storedGenes, natural);
+        };
         MechanicOutcome outcome = ExtensionHooks.mechanicLazy(MechanicPoint.SAMPLE_EXTRACTION, safeSpecies, data,
                 original::get);
         if (outcome.failed() || outcome.cancelled()) {
             return Set.of();
         }
-        Set<String> fallback = original.get();
-        return Set.copyOf(normalizeCollection(outcome.value(), List.copyOf(fallback)));
+        Object value = outcome.value();
+        List<String> normalized = value instanceof Collection<?> collection
+                ? normalizeCollection(collection, List.of())
+                : normalizeCollection(value, List.copyOf(original.get()));
+        return Set.copyOf(normalized);
     }
 
     private static Set<String> computeGuaranteedGeneIds(Collection<String> storedGenes, Set<String> natural) {
