@@ -13,6 +13,7 @@ import com.genecore.api.MechanicResult;
 import com.genecore.api.MechanicWrapper;
 import com.genecore.api.TextureTarget;
 import com.genecore.foundation.expression.ExpressionCache;
+import com.genecore.foundation.extension.ContributionRegistry;
 import com.genecore.foundation.extension.ExtensionRegistry;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -37,14 +38,19 @@ public final class OverrideRegistry {
     private static final int EXTERNAL_ORDER = 1_000_000;
     private static final AtomicLong SEQUENCE = new AtomicLong();
     private static final AtomicLong EXTERNAL_ORDER_SEQUENCE = new AtomicLong(2_000_000L);
-    private static final Map<TextureTarget, Map<String, TextureEntry>> TEXTURES = new EnumMap<>(TextureTarget.class);
-    private static final Map<String, DescriptionEntry> DESCRIPTIONS = new HashMap<>();
+    private static final Map<TextureTarget, Map<String, List<TextureEntry>>> TEXTURES = new EnumMap<>(TextureTarget.class);
+    private static final Map<String, List<DescriptionEntry>> DESCRIPTIONS = new HashMap<>();
     private static final Map<MechanicPoint, List<MechanicEntry>> MECHANICS = new EnumMap<>(MechanicPoint.class);
     private static final Map<MechanicPoint, List<WrapperEntry>> WRAPPERS = new EnumMap<>(MechanicPoint.class);
     private static final java.util.ArrayDeque<MechanicTrace> TRACE = new java.util.ArrayDeque<>();
     private static final int TRACE_LIMIT = 256;
     private static int hookErrors;
     private static long mechanicVersion = 1L;
+
+    static {
+        ContributionRegistry.registerCleanupHook(OverrideRegistry::removeExtension);
+        ContributionRegistry.registerChangeListener(OverrideRegistry::notifyExtensionStateChanged);
+    }
 
     private OverrideRegistry() {
     }
@@ -54,10 +60,18 @@ public final class OverrideRegistry {
             String decision, String note) {
     }
 
-    public record TextureEntry(String owner, int order, long sequence, int priority, String replacement) {
+    public record TextureEntry(String owner, int order, long sequence, int priority, String replacement,
+            String extensionId, String contributionId, boolean structured) {
+        public TextureEntry(String owner, int order, long sequence, int priority, String replacement) {
+            this(owner, order, sequence, priority, replacement, "", "", false);
+        }
     }
 
-    public record DescriptionEntry(String owner, int order, long sequence, int priority, String text) {
+    public record DescriptionEntry(String owner, int order, long sequence, int priority, String text,
+            String extensionId, String contributionId, boolean structured) {
+        public DescriptionEntry(String owner, int order, long sequence, int priority, String text) {
+            this(owner, order, sequence, priority, text, "", "", false);
+        }
     }
 
     /**
@@ -67,11 +81,21 @@ public final class OverrideRegistry {
      */
     public record MechanicEntry(String owner, int order, long sequence, String hookId, int priority,
             boolean replacesDefault, MechanicHook hook, String extensionId, ExtensionMode mode,
-            MechanicHook fallback, boolean structured) {
+            MechanicHook fallback, boolean structured, String contributionId) {
+        public MechanicEntry(String owner, int order, long sequence, String hookId, int priority,
+                boolean replacesDefault, MechanicHook hook, String extensionId, ExtensionMode mode,
+                MechanicHook fallback, boolean structured) {
+            this(owner, order, sequence, hookId, priority, replacesDefault, hook, extensionId, mode,
+                    fallback, structured, "");
+        }
     }
 
     public record WrapperEntry(String owner, int order, long sequence, String extensionId, int priority,
-            MechanicWrapper wrapper) {
+            MechanicWrapper wrapper, String contributionId) {
+        public WrapperEntry(String owner, int order, long sequence, String extensionId, int priority,
+                MechanicWrapper wrapper) {
+            this(owner, order, sequence, extensionId, priority, wrapper, "");
+        }
     }
 
     /** Deterministic conflict report for two extensions claiming the same terminal mechanism slot. */
@@ -79,15 +103,49 @@ public final class OverrideRegistry {
             String winnerExtensionId, String reason) {
     }
 
-    private static final Comparator<TextureEntry> TEXTURE_COMPARATOR = Comparator
-            .comparingInt(TextureEntry::priority).reversed()
-            .thenComparing(Comparator.comparingInt(TextureEntry::order).reversed())
-            .thenComparing(Comparator.comparingLong(TextureEntry::sequence).reversed());
+    private static final Comparator<TextureEntry> TEXTURE_COMPARATOR = (a, b) -> {
+        int priority = Integer.compare(b.priority(), a.priority());
+        if (priority != 0) {
+            return priority;
+        }
+        if (a.structured() && b.structured()) {
+            int ext = a.extensionId().compareTo(b.extensionId());
+            if (ext != 0) {
+                return ext;
+            }
+            return Long.compare(a.sequence(), b.sequence());
+        }
+        if (a.structured() != b.structured()) {
+            return a.structured() ? -1 : 1;
+        }
+        int order = Integer.compare(b.order(), a.order());
+        if (order != 0) {
+            return order;
+        }
+        return Long.compare(b.sequence(), a.sequence());
+    };
 
-    private static final Comparator<DescriptionEntry> DESCRIPTION_COMPARATOR = Comparator
-            .comparingInt(DescriptionEntry::priority).reversed()
-            .thenComparing(Comparator.comparingInt(DescriptionEntry::order).reversed())
-            .thenComparing(Comparator.comparingLong(DescriptionEntry::sequence).reversed());
+    private static final Comparator<DescriptionEntry> DESCRIPTION_COMPARATOR = (a, b) -> {
+        int priority = Integer.compare(b.priority(), a.priority());
+        if (priority != 0) {
+            return priority;
+        }
+        if (a.structured() && b.structured()) {
+            int ext = a.extensionId().compareTo(b.extensionId());
+            if (ext != 0) {
+                return ext;
+            }
+            return Long.compare(a.sequence(), b.sequence());
+        }
+        if (a.structured() != b.structured()) {
+            return a.structured() ? -1 : 1;
+        }
+        int order = Integer.compare(b.order(), a.order());
+        if (order != 0) {
+            return order;
+        }
+        return Long.compare(b.sequence(), a.sequence());
+    };
 
     private static final Comparator<MechanicEntry> MECHANIC_COMPARATOR = (a, b) -> {
         int priority = Integer.compare(b.priority(), a.priority());
@@ -139,41 +197,181 @@ public final class OverrideRegistry {
 
     static synchronized void registerTexture(String owner, int order, TextureTarget target, String targetKey,
             String replacement, int priority) {
+        addTextureEntry(new TextureEntry(owner == null ? "" : owner, order, SEQUENCE.incrementAndGet(),
+                priority, replacement, "", "", false), target, targetKey);
+    }
+
+    static synchronized void registerTrackedTexture(String owner, int order, TextureTarget target,
+            String targetKey, String replacement, int priority, String extensionId, String contributionId) {
+        registerTrackedTexture(owner, order, target, targetKey, replacement, priority, extensionId,
+                contributionId, true);
+    }
+
+    static synchronized void registerTrackedTexture(String owner, int order, TextureTarget target,
+            String targetKey, String replacement, int priority, String extensionId, String contributionId,
+            boolean structured) {
         if (target == null || targetKey == null || targetKey.isBlank() || replacement == null
                 || replacement.isBlank()) {
             return;
         }
-        TextureEntry candidate = new TextureEntry(owner == null ? "" : owner, order,
-                SEQUENCE.incrementAndGet(), priority, replacement);
-        Map<String, TextureEntry> byKey = TEXTURES.computeIfAbsent(target, ignored -> new HashMap<>());
-        TextureEntry existing = byKey.get(targetKey);
-        if (existing == null || TEXTURE_COMPARATOR.compare(candidate, existing) <= 0) {
-            byKey.put(targetKey, candidate);
+        Map<String, List<TextureEntry>> byKey = TEXTURES.computeIfAbsent(target, ignored -> new HashMap<>());
+        List<TextureEntry> entries = byKey.computeIfAbsent(targetKey, ignored -> new ArrayList<>());
+        entries.removeIf(existing -> existing.extensionId().equals(extensionId));
+        addTextureEntry(new TextureEntry(owner == null ? "" : owner, order, SEQUENCE.incrementAndGet(),
+                priority, replacement, extensionId == null ? "" : extensionId,
+                contributionId == null ? "" : contributionId, structured), target, targetKey);
+    }
+
+    private static void addTextureEntry(TextureEntry candidate, TextureTarget target, String targetKey) {
+        if (target == null || targetKey == null || targetKey.isBlank() || candidate.replacement() == null
+                || candidate.replacement().isBlank()) {
+            return;
+        }
+        Map<String, List<TextureEntry>> byKey = TEXTURES.computeIfAbsent(target, ignored -> new HashMap<>());
+        List<TextureEntry> entries = byKey.computeIfAbsent(targetKey, ignored -> new ArrayList<>());
+        entries.add(candidate);
+        entries.sort(TEXTURE_COMPARATOR);
+    }
+
+    static synchronized boolean registerStructuredTexture(ExtensionDescriptor descriptor, int order,
+            TextureTarget target, String targetKey, String replacement, int priority) {
+        if (descriptor == null || target == null || targetKey == null || targetKey.isBlank()
+                || replacement == null || replacement.isBlank()) {
+            return false;
+        }
+        removeTrackedTextureContributions(descriptor.extensionId(), target, targetKey);
+        String contributionId = ContributionRegistry.register(descriptor, "texture",
+                "texture_override", target.name() + ":" + targetKey, priority);
+        if (contributionId.isEmpty()) {
+            return false;
+        }
+        registerTrackedTexture(descriptor.ownerModId(), order, target, targetKey, replacement,
+                descriptor.priority(), descriptor.extensionId(), contributionId);
+        return true;
+    }
+
+    private static void removeTrackedTextureContributions(String extensionId, TextureTarget target,
+            String targetKey) {
+        Map<String, List<TextureEntry>> byKey = TEXTURES.get(target);
+        List<TextureEntry> entries = byKey == null ? null : byKey.get(targetKey);
+        if (entries == null) {
+            return;
+        }
+        ArrayList<String> stale = new ArrayList<>();
+        entries.removeIf(existing -> {
+            if (existing.extensionId().equals(extensionId)) {
+                if (!existing.contributionId().isEmpty()) {
+                    stale.add(existing.contributionId());
+                }
+                return true;
+            }
+            return false;
+        });
+        for (String contributionId : stale) {
+            ContributionRegistry.uninstallContribution(contributionId);
+        }
+        if (entries.isEmpty()) {
+            byKey.remove(targetKey);
         }
     }
 
     static synchronized void registerDescription(String owner, int order, String translationKey, String text,
             int priority) {
+        addDescriptionEntry(new DescriptionEntry(owner == null ? "" : owner, order,
+                SEQUENCE.incrementAndGet(), priority, text, "", "", false), translationKey);
+    }
+
+    static synchronized void registerTrackedDescription(String owner, int order, String translationKey,
+            String text, int priority, String extensionId, String contributionId) {
+        registerTrackedDescription(owner, order, translationKey, text, priority, extensionId,
+                contributionId, true);
+    }
+
+    static synchronized void registerTrackedDescription(String owner, int order, String translationKey,
+            String text, int priority, String extensionId, String contributionId, boolean structured) {
         if (translationKey == null || translationKey.isBlank() || text == null) {
             return;
         }
-        DescriptionEntry candidate = new DescriptionEntry(owner == null ? "" : owner, order,
-                SEQUENCE.incrementAndGet(), priority, text);
-        DescriptionEntry existing = DESCRIPTIONS.get(translationKey);
-        if (existing == null || DESCRIPTION_COMPARATOR.compare(candidate, existing) <= 0) {
-            DESCRIPTIONS.put(translationKey, candidate);
+        List<DescriptionEntry> entries = DESCRIPTIONS.computeIfAbsent(translationKey,
+                ignored -> new ArrayList<>());
+        entries.removeIf(existing -> existing.extensionId().equals(extensionId));
+        addDescriptionEntry(new DescriptionEntry(owner == null ? "" : owner, order,
+                SEQUENCE.incrementAndGet(), priority, text, extensionId == null ? "" : extensionId,
+                contributionId == null ? "" : contributionId, structured), translationKey);
+    }
+
+    private static void addDescriptionEntry(DescriptionEntry candidate, String translationKey) {
+        if (translationKey == null || translationKey.isBlank() || candidate.text() == null) {
+            return;
         }
+        List<DescriptionEntry> entries = DESCRIPTIONS.computeIfAbsent(translationKey,
+                ignored -> new ArrayList<>());
+        entries.add(candidate);
+        entries.sort(DESCRIPTION_COMPARATOR);
+    }
+
+    static synchronized boolean registerStructuredDescription(ExtensionDescriptor descriptor, int order,
+            String translationKey, String text, int priority) {
+        if (descriptor == null || translationKey == null || translationKey.isBlank() || text == null) {
+            return false;
+        }
+        List<DescriptionEntry> entries = DESCRIPTIONS.get(translationKey);
+        if (entries != null) {
+            ArrayList<String> stale = new ArrayList<>();
+            entries.removeIf(existing -> {
+                if (existing.extensionId().equals(descriptor.extensionId())) {
+                    if (!existing.contributionId().isEmpty()) {
+                        stale.add(existing.contributionId());
+                    }
+                    return true;
+                }
+                return false;
+            });
+            for (String contributionId : stale) {
+                ContributionRegistry.uninstallContribution(contributionId);
+            }
+            if (entries.isEmpty()) {
+                DESCRIPTIONS.remove(translationKey);
+            }
+        }
+        String contributionId = ContributionRegistry.register(descriptor, "description",
+                "description_override", translationKey, priority);
+        if (contributionId.isEmpty()) {
+            return false;
+        }
+        registerTrackedDescription(descriptor.ownerModId(), order, translationKey, text,
+                descriptor.priority(), descriptor.extensionId(), contributionId);
+        return true;
     }
 
     static synchronized void registerMechanic(String owner, int order, MechanicPoint point, String hookId,
             int priority, boolean replacesDefault, MechanicHook hook) {
+        registerMechanic(owner, order, point, hookId, priority, replacesDefault, hook, "", "");
+    }
+
+    static synchronized void registerTrackedMechanic(String owner, int order, MechanicPoint point,
+            String hookId, int priority, boolean replacesDefault, MechanicHook hook,
+            String extensionId, String contributionId) {
+        registerMechanic(owner, order, point, hookId, priority, replacesDefault, hook,
+                extensionId, contributionId);
+    }
+
+    private static void registerMechanic(String owner, int order, MechanicPoint point, String hookId,
+            int priority, boolean replacesDefault, MechanicHook hook, String extensionId,
+            String contributionId) {
         if (point == null || hookId == null || hookId.isBlank() || hook == null) {
             return;
         }
         ExtensionMode mode = replacesDefault ? ExtensionMode.REPLACE : ExtensionMode.APPEND;
-        MechanicEntry entry = new MechanicEntry(owner == null ? "" : owner, order,
-                SEQUENCE.incrementAndGet(), hookId, priority, replacesDefault, hook, hookId, mode, null, false);
+        String ownerValue = owner == null ? "" : owner;
+        String ext = extensionId == null ? "" : extensionId;
+        MechanicEntry entry = new MechanicEntry(ownerValue, order, SEQUENCE.incrementAndGet(), hookId,
+                priority, replacesDefault, hook, ext.isEmpty() ? hookId : ext, mode, null, false,
+                contributionId == null ? "" : contributionId);
         List<MechanicEntry> list = MECHANICS.computeIfAbsent(point, ignored -> new ArrayList<>());
+        if (!ext.isEmpty()) {
+            list.removeIf(existing -> existing.extensionId().equals(ext) && !existing.structured());
+        }
         list.add(entry);
         list.sort(MECHANIC_COMPARATOR);
         touchMechanics();
@@ -199,13 +397,26 @@ public final class OverrideRegistry {
         if (hookRequired && effectiveHook == null) {
             return false;
         }
+        List<MechanicEntry> list = MECHANICS.computeIfAbsent(point, ignored -> new ArrayList<>());
+        ArrayList<String> stale = new ArrayList<>();
+        list.removeIf(existing -> {
+            if (existing.structured() && existing.extensionId().equals(descriptor.extensionId())) {
+                if (!existing.contributionId().isEmpty()) {
+                    stale.add(existing.contributionId());
+                }
+                return true;
+            }
+            return false;
+        });
+        for (String staleId : stale) {
+            ContributionRegistry.uninstallContribution(staleId);
+        }
+        String contributionId = ContributionRegistry.register(descriptor, "mechanic", "mechanic_control",
+                point.id(), descriptor.priority());
         MechanicEntry entry = new MechanicEntry(descriptor.ownerModId(), order, SEQUENCE.incrementAndGet(),
                 descriptor.extensionId(), descriptor.priority(), mode == ExtensionMode.REPLACE
                         || mode == ExtensionMode.TAKEOVER, effectiveHook, descriptor.extensionId(), mode,
-                fallback, true);
-        List<MechanicEntry> list = MECHANICS.computeIfAbsent(point, ignored -> new ArrayList<>());
-        list.removeIf(existing -> existing.structured()
-                && existing.extensionId().equals(descriptor.extensionId()));
+                fallback, true, contributionId);
         list.add(entry);
         list.sort(MECHANIC_COMPARATOR);
         touchMechanics();
@@ -221,14 +432,84 @@ public final class OverrideRegistry {
                 && !ExtensionMode.WRAP.isAdditiveOnly()) {
             return false;
         }
-        WrapperEntry entry = new WrapperEntry(descriptor.ownerModId(), order, SEQUENCE.incrementAndGet(),
-                descriptor.extensionId(), descriptor.priority(), wrapper);
         List<WrapperEntry> list = WRAPPERS.computeIfAbsent(point, ignored -> new ArrayList<>());
-        list.removeIf(existing -> existing.extensionId().equals(descriptor.extensionId()));
+        ArrayList<String> stale = new ArrayList<>();
+        list.removeIf(existing -> {
+            if (existing.extensionId().equals(descriptor.extensionId())) {
+                if (!existing.contributionId().isEmpty()) {
+                    stale.add(existing.contributionId());
+                }
+                return true;
+            }
+            return false;
+        });
+        for (String staleId : stale) {
+            ContributionRegistry.uninstallContribution(staleId);
+        }
+        String contributionId = ContributionRegistry.register(descriptor, "mechanic", "mechanic_wrapper",
+                point.id(), descriptor.priority());
+        WrapperEntry entry = new WrapperEntry(descriptor.ownerModId(), order, SEQUENCE.incrementAndGet(),
+                descriptor.extensionId(), descriptor.priority(), wrapper, contributionId);
         list.add(entry);
         list.sort(WRAPPER_COMPARATOR);
         touchMechanics();
         return true;
+    }
+
+    private static boolean textureActive(TextureEntry entry) {
+        if (!entry.contributionId().isEmpty()) {
+            return ContributionRegistry.isActive(entry.contributionId());
+        }
+        return !entry.structured() || ExtensionRegistry.isActive(entry.extensionId());
+    }
+
+    private static boolean descriptionActive(DescriptionEntry entry) {
+        if (!entry.contributionId().isEmpty()) {
+            return ContributionRegistry.isActive(entry.contributionId());
+        }
+        return !entry.structured() || ExtensionRegistry.isActive(entry.extensionId());
+    }
+
+    /** Physical cleanup for uninstall: removes every texture/description/hook/wrapper of one extension. */
+    public static synchronized void removeExtension(String extensionId) {
+        if (extensionId == null || extensionId.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (Map<String, List<TextureEntry>> byKey : TEXTURES.values()) {
+            for (java.util.Iterator<List<TextureEntry>> it = byKey.values().iterator(); it.hasNext();) {
+                List<TextureEntry> list = it.next();
+                if (list.removeIf(entry -> extensionId.equals(entry.extensionId()))) {
+                    changed = true;
+                }
+                if (list.isEmpty()) {
+                    it.remove();
+                }
+            }
+        }
+        for (java.util.Iterator<Map.Entry<String, List<DescriptionEntry>>> it = DESCRIPTIONS.entrySet().iterator();
+                it.hasNext();) {
+            List<DescriptionEntry> list = it.next().getValue();
+            if (list.removeIf(entry -> extensionId.equals(entry.extensionId()))) {
+                changed = true;
+            }
+            if (list.isEmpty()) {
+                it.remove();
+            }
+        }
+        for (List<MechanicEntry> list : MECHANICS.values()) {
+            if (list.removeIf(entry -> extensionId.equals(entry.extensionId()))) {
+                changed = true;
+            }
+        }
+        for (List<WrapperEntry> list : WRAPPERS.values()) {
+            if (list.removeIf(entry -> extensionId.equals(entry.extensionId()))) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            touchMechanics();
+        }
     }
 
     private static void touchMechanics() {
@@ -254,8 +535,8 @@ public final class OverrideRegistry {
 
     /** Immutable copy of override tables and counters used by atomic commit rollback. */
     static final class Snapshot {
-        private final Map<TextureTarget, Map<String, TextureEntry>> textures;
-        private final Map<String, DescriptionEntry> descriptions;
+        private final Map<TextureTarget, Map<String, List<TextureEntry>>> textures;
+        private final Map<String, List<DescriptionEntry>> descriptions;
         private final Map<MechanicPoint, List<MechanicEntry>> mechanics;
         private final Map<MechanicPoint, List<WrapperEntry>> wrappers;
         private final List<MechanicTrace> trace;
@@ -264,15 +545,22 @@ public final class OverrideRegistry {
         private final long sequence;
         private final long externalOrderSequence;
 
-        private Snapshot(Map<TextureTarget, Map<String, TextureEntry>> textures,
-                Map<String, DescriptionEntry> descriptions, Map<MechanicPoint, List<MechanicEntry>> mechanics,
+        private Snapshot(Map<TextureTarget, Map<String, List<TextureEntry>>> textures,
+                Map<String, List<DescriptionEntry>> descriptions, Map<MechanicPoint, List<MechanicEntry>> mechanics,
                 Map<MechanicPoint, List<WrapperEntry>> wrappers, List<MechanicTrace> trace, int hookErrors,
                 long mechanicVersion, long sequence, long externalOrderSequence) {
             this.textures = new EnumMap<>(TextureTarget.class);
-            for (Map.Entry<TextureTarget, Map<String, TextureEntry>> entry : textures.entrySet()) {
-                this.textures.put(entry.getKey(), new HashMap<>(entry.getValue()));
+            for (Map.Entry<TextureTarget, Map<String, List<TextureEntry>>> entry : textures.entrySet()) {
+                Map<String, List<TextureEntry>> copy = new HashMap<>();
+                for (Map.Entry<String, List<TextureEntry>> keyEntry : entry.getValue().entrySet()) {
+                    copy.put(keyEntry.getKey(), new ArrayList<>(keyEntry.getValue()));
+                }
+                this.textures.put(entry.getKey(), copy);
             }
-            this.descriptions = new HashMap<>(descriptions);
+            this.descriptions = new HashMap<>();
+            for (Map.Entry<String, List<DescriptionEntry>> entry : descriptions.entrySet()) {
+                this.descriptions.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+            }
             this.mechanics = new EnumMap<>(MechanicPoint.class);
             for (Map.Entry<MechanicPoint, List<MechanicEntry>> entry : mechanics.entrySet()) {
                 this.mechanics.put(entry.getKey(), new ArrayList<>(entry.getValue()));
@@ -299,11 +587,17 @@ public final class OverrideRegistry {
             return;
         }
         TEXTURES.clear();
-        for (Map.Entry<TextureTarget, Map<String, TextureEntry>> entry : snapshot.textures.entrySet()) {
-            TEXTURES.put(entry.getKey(), new HashMap<>(entry.getValue()));
+        for (Map.Entry<TextureTarget, Map<String, List<TextureEntry>>> entry : snapshot.textures.entrySet()) {
+            Map<String, List<TextureEntry>> copy = new HashMap<>();
+            for (Map.Entry<String, List<TextureEntry>> keyEntry : entry.getValue().entrySet()) {
+                copy.put(keyEntry.getKey(), new ArrayList<>(keyEntry.getValue()));
+            }
+            TEXTURES.put(entry.getKey(), copy);
         }
         DESCRIPTIONS.clear();
-        DESCRIPTIONS.putAll(snapshot.descriptions);
+        for (Map.Entry<String, List<DescriptionEntry>> entry : snapshot.descriptions.entrySet()) {
+            DESCRIPTIONS.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+        }
         MECHANICS.clear();
         for (Map.Entry<MechanicPoint, List<MechanicEntry>> entry : snapshot.mechanics.entrySet()) {
             MECHANICS.put(entry.getKey(), new ArrayList<>(entry.getValue()));
@@ -354,10 +648,19 @@ public final class OverrideRegistry {
     }
 
     private static boolean active(MechanicEntry entry) {
-        return !entry.structured() || ExtensionRegistry.isActive(entry.extensionId());
+        if (!entry.contributionId().isEmpty()) {
+            return ContributionRegistry.isActive(entry.contributionId());
+        }
+        if (entry.structured()) {
+            return ExtensionRegistry.isActive(entry.extensionId());
+        }
+        return true;
     }
 
     private static boolean active(WrapperEntry entry) {
+        if (!entry.contributionId().isEmpty()) {
+            return ContributionRegistry.isActive(entry.contributionId());
+        }
         return ExtensionRegistry.isActive(entry.extensionId());
     }
 
@@ -367,20 +670,36 @@ public final class OverrideRegistry {
         if (target == null || targetKey == null) {
             return fallback;
         }
-        Map<String, TextureEntry> byKey = TEXTURES.get(target);
+        Map<String, List<TextureEntry>> byKey = TEXTURES.get(target);
         if (byKey == null) {
             return fallback;
         }
-        TextureEntry entry = byKey.get(targetKey);
-        return entry == null ? fallback : entry.replacement();
+        List<TextureEntry> entries = byKey.get(targetKey);
+        if (entries == null) {
+            return fallback;
+        }
+        for (TextureEntry entry : entries) {
+            if (textureActive(entry)) {
+                return entry.replacement();
+            }
+        }
+        return fallback;
     }
 
     public static synchronized String resolveDescription(String translationKey) {
         if (translationKey == null) {
             return null;
         }
-        DescriptionEntry entry = DESCRIPTIONS.get(translationKey);
-        return entry == null ? null : entry.text();
+        List<DescriptionEntry> entries = DESCRIPTIONS.get(translationKey);
+        if (entries == null) {
+            return null;
+        }
+        for (DescriptionEntry entry : entries) {
+            if (descriptionActive(entry)) {
+                return entry.text();
+            }
+        }
+        return null;
     }
 
     /**
@@ -623,7 +942,7 @@ public final class OverrideRegistry {
             List<MechanicEntry> list = entry.getValue();
             for (int i = 0; i < list.size(); i++) {
                 MechanicEntry a = list.get(i);
-                if (!a.structured() || a.mode() == null) {
+                if (!a.structured() || a.mode() == null || !active(a)) {
                     continue;
                 }
                 boolean aTerminal = a.mode() == ExtensionMode.REPLACE || a.mode() == ExtensionMode.TAKEOVER
@@ -633,7 +952,7 @@ public final class OverrideRegistry {
                 }
                 for (int j = i + 1; j < list.size(); j++) {
                     MechanicEntry b = list.get(j);
-                    if (!b.structured() || b.mode() == null) {
+                    if (!b.structured() || b.mode() == null || !active(b)) {
                         continue;
                     }
                     boolean bTerminal = b.mode() == ExtensionMode.REPLACE || b.mode() == ExtensionMode.TAKEOVER
@@ -669,10 +988,12 @@ public final class OverrideRegistry {
     }
 
     public static synchronized String summary() {
-        int textureCount = TEXTURES.values().stream().mapToInt(Map::size).sum();
+        int textureCount = TEXTURES.values().stream()
+                .mapToInt(byKey -> byKey.values().stream().mapToInt(List::size).sum()).sum();
+        int descriptionCount = DESCRIPTIONS.values().stream().mapToInt(List::size).sum();
         int mechanicCount = MECHANICS.values().stream().mapToInt(List::size).sum();
         int wrapperCount = WRAPPERS.values().stream().mapToInt(List::size).sum();
-        return "texture_overrides=" + textureCount + ", description_overrides=" + DESCRIPTIONS.size()
+        return "texture_overrides=" + textureCount + ", description_overrides=" + descriptionCount
                 + ", mechanic_hooks=" + mechanicCount + ", wrappers=" + wrapperCount
                 + ", hook_errors=" + hookErrors;
     }
@@ -708,6 +1029,35 @@ public final class OverrideRegistry {
                 throw new IllegalArgumentException("description key and text are required");
             }
             registerDescription(this.owner(), EXTERNAL_ORDER, translationKey.trim(), text, priority);
+        }
+
+        @Override
+        public boolean texture(ExtensionDescriptor descriptor, TextureTarget target, String targetKey,
+                String replacementKey, int priority) {
+            if (descriptor == null || target == null || targetKey == null || targetKey.isBlank()
+                    || replacementKey == null || replacementKey.isBlank()) {
+                return false;
+            }
+            if (!ExtensionRegistry.isRegistered(descriptor.extensionId())
+                    && !ExtensionRegistry.register(descriptor)) {
+                return false;
+            }
+            return registerStructuredTexture(descriptor, EXTERNAL_ORDER, target, targetKey.trim(),
+                    replacementKey.trim(), priority);
+        }
+
+        @Override
+        public boolean description(ExtensionDescriptor descriptor, String translationKey, String text,
+                int priority) {
+            if (descriptor == null || translationKey == null || translationKey.isBlank() || text == null) {
+                return false;
+            }
+            if (!ExtensionRegistry.isRegistered(descriptor.extensionId())
+                    && !ExtensionRegistry.register(descriptor)) {
+                return false;
+            }
+            return registerStructuredDescription(descriptor, EXTERNAL_ORDER, translationKey.trim(), text,
+                    priority);
         }
 
         @Override

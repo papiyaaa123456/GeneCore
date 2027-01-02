@@ -10,30 +10,30 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import com.genecore.foundation.extension.ContributionRegistry;
+import com.genecore.foundation.extension.ExtensionRegistry;
+
 /**
  * Registry of species appearance adapters. Core species and native GeneCore species support the
  * full built-in capability set. Third-party species without an adapter use a conservative fallback
  * (scale, tint, generic accessories) with diagnostics; addons register a full adapter through the
- * official API without Gene Core depending on the optional mod.
+ * official API without Gene Core depending on the optional mod. Stage 04 tracks every addon
+ * adapter/extend contribution so disabling or uninstalling restores the previous valid adapter.
  */
 public final class AppearanceAdapterRegistry {
-    private static final Map<String, SpeciesAppearanceAdapterSpec> ADAPTERS = new LinkedHashMap<>();
+    private record TrackedAdapter(SpeciesAppearanceAdapterSpec spec, String extensionId, String contributionId) {
+        private boolean active() {
+            if (!contributionId.isEmpty()) {
+                return ContributionRegistry.isActive(contributionId);
+            }
+            return extensionId.isEmpty() || ExtensionRegistry.isActive(extensionId);
+        }
+    }
+
     private static final Map<String, SpeciesAppearanceAdapterSpec> BUILTINS = new LinkedHashMap<>();
-    private static final Set<String> EXTENSION_IDS = new LinkedHashSet<>();
+    private static final Map<String, List<TrackedAdapter>> EXTENSIONS = new LinkedHashMap<>();
     private static volatile boolean frozen = false;
     private static volatile long version = 1;
-
-    private AppearanceAdapterRegistry() {
-    }
-
-    private static String tex(String name) {
-        return "genecore:textures/entity/" + name;
-    }
-
-    private static void registerBuiltin(SpeciesAppearanceAdapterSpec spec) {
-        BUILTINS.put(spec.entityTypeId(), spec);
-        ADAPTERS.put(spec.entityTypeId(), spec);
-    }
 
     static {
         Set<String> full = AppearanceLayerSpec.BUILTIN_CAPABILITIES;
@@ -59,10 +59,75 @@ public final class AppearanceAdapterRegistry {
             registerBuiltin(new SpeciesAppearanceAdapterSpec(species, 1, full,
                     0xFF7DE3FF, 0xFF38BDF8, 0xFFB8F5FF, List.of()));
         }
+        ContributionRegistry.registerCleanupHook(AppearanceAdapterRegistry::removeExtension);
+        ContributionRegistry.registerChangeListener(AppearanceAdapterRegistry::bumpVersion);
+    }
+
+    private AppearanceAdapterRegistry() {
+    }
+
+    private static synchronized void bumpVersion() {
+        version++;
+    }
+
+    private static String tex(String name) {
+        return "genecore:textures/entity/" + name;
+    }
+
+    private static void registerBuiltin(SpeciesAppearanceAdapterSpec spec) {
+        BUILTINS.put(spec.entityTypeId(), spec);
+    }
+
+    private static String normalizeEntity(String entityTypeId, String ownerNamespace) {
+        String id = entityTypeId == null ? "" : entityTypeId.trim();
+        if (id.isEmpty()) {
+            throw new IllegalArgumentException("entity type id must not be blank");
+        }
+        if (id.indexOf(':') < 0 && !"fallback".equals(id)) {
+            String ns = ownerNamespace == null || ownerNamespace.isBlank() ? "addon" : ownerNamespace.trim().toLowerCase(Locale.ROOT);
+            id = ns + ":" + id;
+        }
+        return id;
+    }
+
+    private static SpeciesAppearanceAdapterSpec activeOverride(String id) {
+        List<TrackedAdapter> list = EXTENSIONS.get(id);
+        if (list == null) {
+            return null;
+        }
+        for (int i = list.size() - 1; i >= 0; i--) {
+            TrackedAdapter entry = list.get(i);
+            if (entry.active()) {
+                return entry.spec();
+            }
+        }
+        return null;
+    }
+
+    public static synchronized void removeExtension(String extensionId) {
+        boolean changed = false;
+        for (java.util.Iterator<Map.Entry<String, List<TrackedAdapter>>> iterator = EXTENSIONS.entrySet().iterator();
+                iterator.hasNext();) {
+            Map.Entry<String, List<TrackedAdapter>> entry = iterator.next();
+            if (entry.getValue().removeIf(tracked -> extensionId.equals(tracked.extensionId()))) {
+                changed = true;
+            }
+            if (entry.getValue().isEmpty()) {
+                iterator.remove();
+            }
+        }
+        if (changed) {
+            version++;
+        }
     }
 
     public static synchronized SpeciesAppearanceAdapterSpec registerExtension(String ownerNamespace,
             SpeciesAppearanceAdapterSpec spec) {
+        return registerExtension(ownerNamespace, "", "", spec);
+    }
+
+    public static synchronized SpeciesAppearanceAdapterSpec registerExtension(String ownerNamespace,
+            String extensionId, String contributionId, SpeciesAppearanceAdapterSpec spec) {
         if (frozen) {
             throw new IllegalStateException("appearance adapter registry is frozen");
         }
@@ -79,8 +144,12 @@ public final class AppearanceAdapterRegistry {
         if (SpeciesAppearanceAdapterSpec.FALLBACK_ID.equals(id)) {
             throw new IllegalArgumentException("cannot replace the fallback adapter");
         }
-        ADAPTERS.put(id, spec);
-        EXTENSION_IDS.add(id);
+        List<TrackedAdapter> list = EXTENSIONS.computeIfAbsent(id, ignored -> new ArrayList<>());
+        if (extensionId != null && !extensionId.isBlank()) {
+            list.removeIf(existing -> extensionId.equals(existing.extensionId()));
+        }
+        list.add(new TrackedAdapter(spec, extensionId == null ? "" : extensionId,
+                contributionId == null ? "" : contributionId));
         version++;
         return spec;
     }
@@ -88,11 +157,16 @@ public final class AppearanceAdapterRegistry {
     /** Registers a capability addition for an existing entity type (extension-safe merge). */
     public static synchronized SpeciesAppearanceAdapterSpec extendCapabilities(String ownerNamespace,
             String entityTypeId, Set<String> extraCapabilities) {
+        return extendCapabilities(ownerNamespace, "", "", entityTypeId, extraCapabilities);
+    }
+
+    public static synchronized SpeciesAppearanceAdapterSpec extendCapabilities(String ownerNamespace,
+            String extensionId, String contributionId, String entityTypeId, Set<String> extraCapabilities) {
         if (frozen) {
             throw new IllegalStateException("appearance adapter registry is frozen");
         }
         String id = normalizeEntity(entityTypeId, ownerNamespace);
-        SpeciesAppearanceAdapterSpec base = ADAPTERS.getOrDefault(id, SpeciesAppearanceAdapterSpec.fallback());
+        SpeciesAppearanceAdapterSpec base = resolveSpec(id);
         Set<String> merged = new LinkedHashSet<>(base.capabilities());
         if (extraCapabilities != null) {
             for (String capability : extraCapabilities) {
@@ -103,43 +177,52 @@ public final class AppearanceAdapterRegistry {
         }
         SpeciesAppearanceAdapterSpec spec = new SpeciesAppearanceAdapterSpec(id, base.version() + 1, merged,
                 base.palettePrimary(), base.paletteAccent(), base.paletteGlow(), base.derivedRules());
-        ADAPTERS.put(id, spec);
-        EXTENSION_IDS.add(id);
+        List<TrackedAdapter> list = EXTENSIONS.computeIfAbsent(id, ignored -> new ArrayList<>());
+        if (extensionId != null && !extensionId.isBlank()) {
+            list.removeIf(existing -> extensionId.equals(existing.extensionId()));
+        }
+        list.add(new TrackedAdapter(spec, extensionId == null ? "" : extensionId,
+                contributionId == null ? "" : contributionId));
         version++;
         return spec;
     }
 
-    private static String normalizeEntity(String entityTypeId, String ownerNamespace) {
-        String id = entityTypeId == null ? "" : entityTypeId.trim();
-        if (id.isEmpty()) {
-            throw new IllegalArgumentException("entity type id must not be blank");
-        }
-        if (id.indexOf(':') < 0 && !"fallback".equals(id)) {
-            String ns = ownerNamespace == null || ownerNamespace.isBlank() ? "addon" : ownerNamespace.trim().toLowerCase(Locale.ROOT);
-            id = ns + ":" + id;
-        }
-        return id;
-    }
-
     public static synchronized boolean isRegistered(String entityTypeId) {
-        return entityTypeId != null && ADAPTERS.containsKey(entityTypeId);
+        return get(entityTypeId) != null;
     }
 
     public static synchronized SpeciesAppearanceAdapterSpec get(String entityTypeId) {
-        return entityTypeId == null ? null : ADAPTERS.get(entityTypeId);
+        if (entityTypeId == null) {
+            return null;
+        }
+        SpeciesAppearanceAdapterSpec override = activeOverride(entityTypeId);
+        return override != null ? override : BUILTINS.get(entityTypeId);
     }
 
     public static synchronized SpeciesAppearanceAdapterSpec resolveSpec(String entityTypeId) {
-        SpeciesAppearanceAdapterSpec spec = entityTypeId == null ? null : ADAPTERS.get(entityTypeId);
+        SpeciesAppearanceAdapterSpec spec = get(entityTypeId);
         return spec != null ? spec : SpeciesAppearanceAdapterSpec.fallback();
     }
 
     public static synchronized Collection<SpeciesAppearanceAdapterSpec> all() {
-        return Collections.unmodifiableList(new ArrayList<>(ADAPTERS.values()));
+        Map<String, SpeciesAppearanceAdapterSpec> combined = new LinkedHashMap<>(BUILTINS);
+        for (String id : EXTENSIONS.keySet()) {
+            SpeciesAppearanceAdapterSpec override = activeOverride(id);
+            if (override != null) {
+                combined.put(id, override);
+            }
+        }
+        return Collections.unmodifiableList(new ArrayList<>(combined.values()));
     }
 
     public static synchronized List<String> registeredSpecies() {
-        return List.copyOf(ADAPTERS.keySet());
+        Set<String> ids = new LinkedHashSet<>(BUILTINS.keySet());
+        for (String id : EXTENSIONS.keySet()) {
+            if (activeOverride(id) != null) {
+                ids.add(id);
+            }
+        }
+        return List.copyOf(ids);
     }
 
     public static synchronized long version() {
@@ -151,44 +234,38 @@ public final class AppearanceAdapterRegistry {
     }
 
     public static synchronized void resetExtensions() {
-        for (String id : EXTENSION_IDS) {
-            ADAPTERS.remove(id);
-        }
-        EXTENSION_IDS.clear();
-        for (Map.Entry<String, SpeciesAppearanceAdapterSpec> entry : BUILTINS.entrySet()) {
-            ADAPTERS.put(entry.getKey(), entry.getValue());
-        }
+        EXTENSIONS.clear();
         frozen = false;
         version++;
     }
 
     static final class Snapshot {
-        private final Map<String, SpeciesAppearanceAdapterSpec> adapters;
-        private final Set<String> extensionIds;
+        private final Map<String, List<TrackedAdapter>> extensions;
         private final boolean frozen;
         private final long version;
 
-        private Snapshot(Map<String, SpeciesAppearanceAdapterSpec> adapters, Set<String> extensionIds,
-                boolean frozen, long version) {
-            this.adapters = new LinkedHashMap<>(adapters);
-            this.extensionIds = new LinkedHashSet<>(extensionIds);
+        private Snapshot(Map<String, List<TrackedAdapter>> extensions, boolean frozen, long version) {
+            this.extensions = new LinkedHashMap<>();
+            for (Map.Entry<String, List<TrackedAdapter>> entry : extensions.entrySet()) {
+                this.extensions.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+            }
             this.frozen = frozen;
             this.version = version;
         }
     }
 
     static synchronized Snapshot snapshotState() {
-        return new Snapshot(ADAPTERS, EXTENSION_IDS, frozen, version);
+        return new Snapshot(EXTENSIONS, frozen, version);
     }
 
     static synchronized void restoreState(Snapshot snapshot) {
         if (snapshot == null) {
             return;
         }
-        ADAPTERS.clear();
-        ADAPTERS.putAll(snapshot.adapters);
-        EXTENSION_IDS.clear();
-        EXTENSION_IDS.addAll(snapshot.extensionIds);
+        EXTENSIONS.clear();
+        for (Map.Entry<String, List<TrackedAdapter>> entry : snapshot.extensions.entrySet()) {
+            EXTENSIONS.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+        }
         frozen = snapshot.frozen;
         version = snapshot.version;
     }

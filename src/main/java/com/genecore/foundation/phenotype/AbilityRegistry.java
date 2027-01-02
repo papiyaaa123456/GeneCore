@@ -12,6 +12,8 @@ import java.util.Set;
 
 import com.genecore.foundation.ability.AbilityExecutionRegistry;
 import com.genecore.foundation.ability.AbilityTrigger;
+import com.genecore.foundation.extension.ContributionRegistry;
+import com.genecore.foundation.extension.ExtensionRegistry;
 
 /**
  * Central ability definitions. Every built-in ability now carries an explicit trigger, cooldown,
@@ -22,10 +24,14 @@ import com.genecore.foundation.ability.AbilityTrigger;
 public final class AbilityRegistry {
     private static final Map<String, AbilitySpec> ABILITIES = new LinkedHashMap<>();
     private static final Set<String> EXTENSION_IDS = new LinkedHashSet<>();
+    private static final Map<String, String> CONTRIBUTIONS = new LinkedHashMap<>();
+    private static final Map<String, String> OWNERS = new LinkedHashMap<>();
     private static volatile boolean frozen = false;
     private static volatile long version = 1;
 
     static {
+        ContributionRegistry.registerCleanupHook(AbilityRegistry::removeExtension);
+        ContributionRegistry.registerChangeListener(AbilityRegistry::bumpVersion);
         // --- core production / interaction / defense abilities ---
         registerBuiltin(AbilitySpec.builder("lay_egg", "genecore:lay_egg")
                 .trigger(AbilityTrigger.PERIODIC).cooldown(200).priority(10)
@@ -123,11 +129,45 @@ public final class AbilityRegistry {
     private AbilityRegistry() {
     }
 
+    private static synchronized void bumpVersion() {
+        version++;
+    }
+
+    private static boolean active(String id) {
+        String contribution = CONTRIBUTIONS.get(id);
+        if (contribution != null && !contribution.isEmpty()) {
+            return ContributionRegistry.isActive(contribution);
+        }
+        String extension = OWNERS.get(id);
+        return extension == null || extension.isEmpty() || ExtensionRegistry.isActive(extension);
+    }
+
+    public static synchronized void removeExtension(String extensionId) {
+        boolean changed = false;
+        for (String id : new ArrayList<>(EXTENSION_IDS)) {
+            if (extensionId.equals(OWNERS.get(id))) {
+                ABILITIES.remove(id);
+                EXTENSION_IDS.remove(id);
+                CONTRIBUTIONS.remove(id);
+                OWNERS.remove(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
     private static synchronized void registerBuiltin(AbilitySpec spec) {
         ABILITIES.put(spec.id(), spec);
     }
 
     public static synchronized AbilitySpec registerExtension(String ownerNamespace, AbilitySpec spec) {
+        return registerExtension(ownerNamespace, "", "", spec);
+    }
+
+    public static synchronized AbilitySpec registerExtension(String ownerNamespace, String extensionId,
+            String contributionId, AbilitySpec spec) {
         if (frozen) {
             throw new IllegalStateException("ability registry is frozen");
         }
@@ -158,20 +198,42 @@ public final class AbilityRegistry {
                 executorId, spec.trigger(), spec.cooldownTicks(), spec.priority(), spec.eventIds(), spec.parameters());
         ABILITIES.put(id, normalized);
         EXTENSION_IDS.add(id);
+        if (extensionId != null && !extensionId.isBlank()) {
+            OWNERS.put(id, extensionId);
+        }
+        if (contributionId != null && !contributionId.isBlank()) {
+            CONTRIBUTIONS.put(id, contributionId);
+        }
         version++;
         return normalized;
     }
 
     public static synchronized AbilitySpec get(String id) {
-        return id == null ? null : ABILITIES.get(id.trim().toLowerCase(Locale.ROOT));
+        if (id == null) {
+            return null;
+        }
+        String normalized = id.trim().toLowerCase(Locale.ROOT);
+        return active(normalized) ? ABILITIES.get(normalized) : null;
     }
 
     public static synchronized Collection<AbilitySpec> all() {
-        return Collections.unmodifiableList(new ArrayList<>(ABILITIES.values()));
+        ArrayList<AbilitySpec> result = new ArrayList<>();
+        for (Map.Entry<String, AbilitySpec> entry : ABILITIES.entrySet()) {
+            if (active(entry.getKey())) {
+                result.add(entry.getValue());
+            }
+        }
+        return Collections.unmodifiableList(result);
     }
 
     public static synchronized List<String> ids() {
-        return List.copyOf(ABILITIES.keySet());
+        ArrayList<String> result = new ArrayList<>();
+        for (String id : ABILITIES.keySet()) {
+            if (active(id)) {
+                result.add(id);
+            }
+        }
+        return List.copyOf(result);
     }
 
     public static synchronized long version() {
@@ -225,6 +287,8 @@ public final class AbilityRegistry {
             ABILITIES.remove(id);
         }
         EXTENSION_IDS.clear();
+        CONTRIBUTIONS.clear();
+        OWNERS.clear();
         frozen = false;
         version++;
     }
@@ -232,19 +296,24 @@ public final class AbilityRegistry {
     static final class Snapshot {
         private final Map<String, AbilitySpec> abilities;
         private final Set<String> extensionIds;
+        private final Map<String, String> contributions;
+        private final Map<String, String> owners;
         private final boolean frozen;
         private final long version;
 
-        private Snapshot(Map<String, AbilitySpec> abilities, Set<String> extensionIds, boolean frozen, long version) {
+        private Snapshot(Map<String, AbilitySpec> abilities, Set<String> extensionIds,
+                Map<String, String> contributions, Map<String, String> owners, boolean frozen, long version) {
             this.abilities = new LinkedHashMap<>(abilities);
             this.extensionIds = new LinkedHashSet<>(extensionIds);
+            this.contributions = new LinkedHashMap<>(contributions);
+            this.owners = new LinkedHashMap<>(owners);
             this.frozen = frozen;
             this.version = version;
         }
     }
 
     static synchronized Snapshot snapshotState() {
-        return new Snapshot(ABILITIES, EXTENSION_IDS, frozen, version);
+        return new Snapshot(ABILITIES, EXTENSION_IDS, CONTRIBUTIONS, OWNERS, frozen, version);
     }
 
     static synchronized void restoreState(Snapshot snapshot) {
@@ -255,6 +324,10 @@ public final class AbilityRegistry {
         ABILITIES.putAll(snapshot.abilities);
         EXTENSION_IDS.clear();
         EXTENSION_IDS.addAll(snapshot.extensionIds);
+        CONTRIBUTIONS.clear();
+        CONTRIBUTIONS.putAll(snapshot.contributions);
+        OWNERS.clear();
+        OWNERS.putAll(snapshot.owners);
         frozen = snapshot.frozen;
         version = snapshot.version;
     }

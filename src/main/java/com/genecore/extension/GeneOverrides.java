@@ -4,11 +4,12 @@ import com.genecore.api.ExtensionDescriptor;
 import com.genecore.api.ExtensionReplacementPolicy;
 import com.genecore.api.GenePatch;
 import com.genecore.api.GeneSpec;
+import com.genecore.foundation.extension.ContributionRegistry;
 import com.genecore.foundation.extension.ExtensionRegistry;
 import com.genecore.foundation.gene.GeneDefinition;
 import com.genecore.foundation.gene.GeneRegistry;
 
-/** Stage 03: validation and application helpers for gene override/patch/disable extensions. */
+/** Stage 03/04 validation and ledger-bound application helpers for gene overrides. */
 public final class GeneOverrides {
     private GeneOverrides() {
     }
@@ -40,32 +41,49 @@ public final class GeneOverrides {
             return false;
         }
         GeneDefinition definition = ExtensionPlatform.toGeneDefinition(replacement);
-        boolean ok = GeneRegistry.replaceDefinition(id, definition, descriptor.ownerModId(), true);
-        if (ok) {
-            ExtensionRegistry.markActive(descriptor.extensionId());
+        String contributionId = ContributionRegistry.register(descriptor, "gene", "gene_replace", id,
+                descriptor.priority());
+        boolean ok = GeneRegistry.replaceDefinition(id, definition, descriptor.ownerModId(), true,
+                descriptor.extensionId(), contributionId, descriptor.priority());
+        if (!ok) {
+            ContributionRegistry.uninstallContribution(contributionId);
+            return false;
         }
-        return ok;
+        ExtensionRegistry.markActive(descriptor.extensionId());
+        return true;
     }
 
     static boolean applyPatchExternal(ExtensionDescriptor descriptor, GenePatch patch) {
         if (patch == null || patch.geneId().isBlank() || !eligible(descriptor, true)) {
             return false;
         }
-        boolean ok = GeneRegistry.patchDefinition(patch.geneId(), patch, descriptor.ownerModId(), true);
-        if (ok) {
-            ExtensionRegistry.markActive(descriptor.extensionId());
+        String id = GeneDefinition.normalize(patch.geneId());
+        String contributionId = ContributionRegistry.register(descriptor, "gene", "gene_patch", id,
+                descriptor.priority());
+        boolean ok = GeneRegistry.patchDefinition(patch.geneId(), patch, descriptor.ownerModId(), true,
+                descriptor.extensionId(), contributionId, descriptor.priority());
+        if (!ok) {
+            ContributionRegistry.uninstallContribution(contributionId);
+            return false;
         }
-        return ok;
+        ExtensionRegistry.markActive(descriptor.extensionId());
+        return true;
     }
 
     static boolean applyDisableExternal(ExtensionDescriptor descriptor, String geneId) {
         if (geneId == null || geneId.isBlank() || !eligible(descriptor, true)) {
             return false;
         }
-        boolean ok = GeneRegistry.disableGene(geneId, descriptor.ownerModId());
-        if (ok) {
-            ExtensionRegistry.markActive(descriptor.extensionId());
+        String id = GeneDefinition.normalize(geneId);
+        String contributionId = ContributionRegistry.register(descriptor, "gene", "gene_disable", id,
+                descriptor.priority());
+        boolean ok = GeneRegistry.disableGene(geneId, descriptor.ownerModId(), descriptor.extensionId(),
+                contributionId, descriptor.priority());
+        if (!ok) {
+            ContributionRegistry.uninstallContribution(contributionId);
+            return false;
         }
-        return ok;
+        ExtensionRegistry.markActive(descriptor.extensionId());
+        return true;
     }
 }

@@ -10,6 +10,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import com.genecore.foundation.extension.ContributionRegistry;
+import com.genecore.foundation.extension.ExtensionRegistry;
+
 /**
  * Registry of effect types. Built-in definitions cover ATTRIBUTE, MOB_EFFECT, ABILITY and
  * METABOLISM; addons register additional types before the registry is frozen.
@@ -17,6 +20,8 @@ import java.util.Set;
 public final class EffectTypeRegistry {
     private static final Map<String, EffectTypeSpec> TYPES = new LinkedHashMap<>();
     private static final Set<String> EXTENSION_IDS = new LinkedHashSet<>();
+    private static final Map<String, String> CONTRIBUTIONS = new LinkedHashMap<>();
+    private static final Map<String, String> OWNERS = new LinkedHashMap<>();
     private static volatile boolean frozen = false;
     private static volatile long version = 1;
 
@@ -36,9 +41,40 @@ public final class EffectTypeRegistry {
                 Set.of(EffectCombineRule.ADD, EffectCombineRule.MULTIPLY, EffectCombineRule.OVERRIDE,
                         EffectCombineRule.UNIQUE, EffectCombineRule.MAX, EffectCombineRule.MIN),
                 EffectCombineRule.ADD, "genecore:metabolism"));
+        ContributionRegistry.registerCleanupHook(EffectTypeRegistry::removeExtension);
+        ContributionRegistry.registerChangeListener(EffectTypeRegistry::bumpVersion);
     }
 
     private EffectTypeRegistry() {
+    }
+
+    private static synchronized void bumpVersion() {
+        version++;
+    }
+
+    private static boolean active(String id) {
+        String contribution = CONTRIBUTIONS.get(id);
+        if (contribution != null && !contribution.isEmpty()) {
+            return ContributionRegistry.isActive(contribution);
+        }
+        String extension = OWNERS.get(id);
+        return extension == null || extension.isEmpty() || ExtensionRegistry.isActive(extension);
+    }
+
+    public static synchronized void removeExtension(String extensionId) {
+        boolean changed = false;
+        for (String id : new ArrayList<>(EXTENSION_IDS)) {
+            if (extensionId.equals(OWNERS.get(id))) {
+                TYPES.remove(id);
+                EXTENSION_IDS.remove(id);
+                CONTRIBUTIONS.remove(id);
+                OWNERS.remove(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
     }
 
     private static synchronized void registerBuiltin(EffectTypeSpec spec) {
@@ -46,6 +82,11 @@ public final class EffectTypeRegistry {
     }
 
     public static synchronized EffectTypeSpec registerExtension(String ownerNamespace, EffectTypeSpec spec) {
+        return registerExtension(ownerNamespace, "", "", spec);
+    }
+
+    public static synchronized EffectTypeSpec registerExtension(String ownerNamespace, String extensionId,
+            String contributionId, EffectTypeSpec spec) {
         if (frozen) {
             throw new IllegalStateException("effect type registry is frozen");
         }
@@ -65,12 +106,22 @@ public final class EffectTypeRegistry {
         }
         TYPES.put(id, spec);
         EXTENSION_IDS.add(id);
+        if (extensionId != null && !extensionId.isBlank()) {
+            OWNERS.put(id, extensionId);
+        }
+        if (contributionId != null && !contributionId.isBlank()) {
+            CONTRIBUTIONS.put(id, contributionId);
+        }
         version++;
         return spec;
     }
 
     public static synchronized EffectTypeSpec get(String id) {
-        return id == null ? null : TYPES.get(id.trim().toLowerCase(Locale.ROOT));
+        if (id == null) {
+            return null;
+        }
+        String normalized = id.trim().toLowerCase(Locale.ROOT);
+        return active(normalized) ? TYPES.get(normalized) : null;
     }
 
     public static synchronized EffectTypeSpec require(String id) {
@@ -86,11 +137,23 @@ public final class EffectTypeRegistry {
     }
 
     public static synchronized Collection<EffectTypeSpec> all() {
-        return Collections.unmodifiableList(new ArrayList<>(TYPES.values()));
+        ArrayList<EffectTypeSpec> result = new ArrayList<>();
+        for (Map.Entry<String, EffectTypeSpec> entry : TYPES.entrySet()) {
+            if (active(entry.getKey())) {
+                result.add(entry.getValue());
+            }
+        }
+        return Collections.unmodifiableList(result);
     }
 
     public static synchronized List<String> ids() {
-        return List.copyOf(TYPES.keySet());
+        ArrayList<String> result = new ArrayList<>();
+        for (String id : TYPES.keySet()) {
+            if (active(id)) {
+                result.add(id);
+            }
+        }
+        return List.copyOf(result);
     }
 
     public static synchronized long version() {
@@ -110,6 +173,8 @@ public final class EffectTypeRegistry {
             TYPES.remove(id);
         }
         EXTENSION_IDS.clear();
+        CONTRIBUTIONS.clear();
+        OWNERS.clear();
         frozen = false;
         version++;
     }
@@ -118,19 +183,24 @@ public final class EffectTypeRegistry {
     static final class Snapshot {
         private final Map<String, EffectTypeSpec> types;
         private final Set<String> extensionIds;
+        private final Map<String, String> contributions;
+        private final Map<String, String> owners;
         private final boolean frozen;
         private final long version;
 
-        private Snapshot(Map<String, EffectTypeSpec> types, Set<String> extensionIds, boolean frozen, long version) {
+        private Snapshot(Map<String, EffectTypeSpec> types, Set<String> extensionIds,
+                Map<String, String> contributions, Map<String, String> owners, boolean frozen, long version) {
             this.types = new LinkedHashMap<>(types);
             this.extensionIds = new LinkedHashSet<>(extensionIds);
+            this.contributions = new LinkedHashMap<>(contributions);
+            this.owners = new LinkedHashMap<>(owners);
             this.frozen = frozen;
             this.version = version;
         }
     }
 
     static synchronized Snapshot snapshotState() {
-        return new Snapshot(TYPES, EXTENSION_IDS, frozen, version);
+        return new Snapshot(TYPES, EXTENSION_IDS, CONTRIBUTIONS, OWNERS, frozen, version);
     }
 
     static synchronized void restoreState(Snapshot snapshot) {
@@ -141,6 +211,10 @@ public final class EffectTypeRegistry {
         TYPES.putAll(snapshot.types);
         EXTENSION_IDS.clear();
         EXTENSION_IDS.addAll(snapshot.extensionIds);
+        CONTRIBUTIONS.clear();
+        CONTRIBUTIONS.putAll(snapshot.contributions);
+        OWNERS.clear();
+        OWNERS.putAll(snapshot.owners);
         frozen = snapshot.frozen;
         version = snapshot.version;
     }

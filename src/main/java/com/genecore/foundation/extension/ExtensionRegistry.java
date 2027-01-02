@@ -14,15 +14,19 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
- * Stage 03: lifecycle and source-tracking registry for every declared extension.
+ * Stage 03/04 lifecycle and source-tracking registry for every declared extension.
  *
- * <p>Purpose: one authoritative place answering "who contributed this, under which descriptor,
- * is it active, why was it rejected, and what conflicts with what". Runtime toggles
- * ({@link #setEnabled}) only affect declarative extension controls (mechanic hooks, gene
- * overrides and other runtime-safe contributions); native Minecraft registrations remain governed
- * by NeoForge's registration lifecycle.</p>
+ * <p>Stage 04 adds a real dependency lifecycle: registration rejects dependency cycles and missing
+ * or incompatible mandatory dependencies; disabling an extension either rejects with the dependent
+ * list ({@link DependencyPolicy#REJECT}) or disables transitive mandatory dependents first
+ * ({@link DependencyPolicy#CASCADE}); re-enabling restores mandatory dependencies and
+ * cascade-disabled dependents in topological order; uninstall is strict by default and offers an
+ * explicit cascade variant. Every transition that changes active state bumps the registry version,
+ * notifies {@link ContributionRegistry} (so resource registries recalculate effective snapshots)
+ * and records a diagnostic code.</p>
  */
 public final class ExtensionRegistry {
     private static final int DIAGNOSTIC_LIMIT = 512;
@@ -34,17 +38,53 @@ public final class ExtensionRegistry {
     private ExtensionRegistry() {
     }
 
+    /** Policy for disabling/uninstalling an extension that still has mandatory dependents. */
+    public enum DependencyPolicy {
+        /** Refuse the operation and return the dependent extension list. */
+        REJECT,
+        /** Disable/uninstall transitive dependents first, then the target. */
+        CASCADE
+    }
+
+    /** Diagnostic result of a dependency-aware enable/disable operation. */
+    public record DependencyChangeResult(boolean success, String code, String message, List<String> affected) {
+        public DependencyChangeResult {
+            code = code == null ? "" : code;
+            message = message == null ? "" : message;
+            affected = List.copyOf(affected == null ? List.of() : affected);
+        }
+    }
+
     private static final class Entry {
         private ExtensionDescriptor descriptor;
         private ExtensionState state;
         private String detail;
         private final long sequence;
+        private boolean cascadeDisabled;
 
         private Entry(ExtensionDescriptor descriptor, ExtensionState state, String detail, long sequence) {
             this.descriptor = descriptor;
             this.state = state;
             this.detail = detail == null ? "" : detail;
             this.sequence = sequence;
+        }
+
+        private Entry copy() {
+            Entry copy = new Entry(descriptor, state, detail, sequence);
+            copy.cascadeDisabled = cascadeDisabled;
+            return copy;
+        }
+    }
+
+    private static final class Transition {
+        private final boolean changed;
+        private final List<String> purged;
+        private final List<String> committed;
+
+        private Transition(boolean changed, List<String> purged, List<String> committed) {
+            this.changed = changed;
+            this.purged = purged == null ? List.of() : purged;
+            this.committed = committed == null ? List.of() : committed;
         }
     }
 
@@ -82,7 +122,8 @@ public final class ExtensionRegistry {
         if (colon <= 0 || colon >= id.length() - 1 || descriptor.ownerModId().isEmpty()) {
             return false;
         }
-        return descriptor.lifecycle() != ExtensionState.FAILED && descriptor.lifecycle() != ExtensionState.SHUTTING_DOWN;
+        return descriptor.lifecycle() != ExtensionState.FAILED
+                && descriptor.lifecycle() != ExtensionState.SHUTTING_DOWN;
     }
 
     private static String failureCode(ExtensionDescriptor descriptor, Map<String, Entry> known) {
@@ -90,11 +131,12 @@ public final class ExtensionRegistry {
             return "INVALID_EXTENSION_DESCRIPTOR";
         }
         if (known.containsKey(descriptor.extensionId())) {
-            return "DUPLICATE_EXTENSION_ID";
+            return "EXTENSION_ALREADY_REGISTERED";
         }
         if (!descriptor.compatibleWith(com.genecore.api.GeneCoreApi.API_VERSION.toString())) {
             return "EXTENSION_INCOMPATIBLE";
-        }        for (String conflict : descriptor.conflicts()) {
+        }
+        for (String conflict : descriptor.conflicts()) {
             if (conflict.equals(descriptor.extensionId()) || known.containsKey(conflict)) {
                 return "EXTENSION_CONFLICT";
             }
@@ -107,6 +149,9 @@ public final class ExtensionRegistry {
                 return "EXTENSION_CONFLICT";
             }
         }
+        if (hasDependencyCycle(descriptor, known)) {
+            return "EXTENSION_DEPENDENCY_CYCLE";
+        }
         for (ExtensionDependency dependency : descriptor.dependencies()) {
             Entry target = known.get(dependency.extensionId());
             if (target == null) {
@@ -115,17 +160,73 @@ public final class ExtensionRegistry {
                 }
                 continue;
             }
-            if (target.state != ExtensionState.ACTIVE) {
-                if (!dependency.optional()) {
-                    return "EXTENSION_DEPENDENCY_FAILED";
-                }
-                continue;
-            }
             if (!dependency.satisfiedBy(target.descriptor.extensionVersion())) {
                 return "EXTENSION_DEPENDENCY_VERSION";
             }
+            if (target.state != ExtensionState.ACTIVE && !dependency.optional()) {
+                return "EXTENSION_DEPENDENCY_INACTIVE";
+            }
         }
         return "";
+    }
+
+    private static boolean hasDependencyCycle(ExtensionDescriptor start, Map<String, Entry> known) {
+        return cycleVisit(start.extensionId(), start, known, new LinkedHashSet<>());
+    }
+
+    private static boolean cycleVisit(String currentId, ExtensionDescriptor current, Map<String, Entry> known,
+            Set<String> visiting) {
+        if (!visiting.add(currentId)) {
+            return true;
+        }
+        boolean found = false;
+        for (ExtensionDependency dependency : current.dependencies()) {
+            String nextId = dependency.extensionId();
+            if (currentId.equals(nextId) || visiting.contains(nextId)) {
+                found = true;
+                break;
+            }
+            Entry next = known.get(nextId);
+            if (next != null && cycleVisit(nextId, next.descriptor, known, visiting)) {
+                found = true;
+                break;
+            }
+        }
+        visiting.remove(currentId);
+        return found;
+    }
+
+    private static boolean hasAnyCycle(Map<String, Entry> entries) {
+        for (Entry entry : entries.values()) {
+            Set<String> visited = new LinkedHashSet<>();
+            Set<String> stack = new LinkedHashSet<>();
+            if (cycleDetect(entry.descriptor.extensionId(), entries, visited, stack)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean cycleDetect(String id, Map<String, Entry> entries, Set<String> visited,
+            Set<String> stack) {
+        if (stack.contains(id)) {
+            return true;
+        }
+        if (!visited.add(id)) {
+            return false;
+        }
+        Entry entry = entries.get(id);
+        if (entry == null) {
+            return false;
+        }
+        stack.add(id);
+        for (ExtensionDependency dependency : entry.descriptor.dependencies()) {
+            if (cycleDetect(dependency.extensionId(), entries, visited, stack)) {
+                return true;
+            }
+        }
+        stack.remove(id);
+        return false;
     }
 
     private static ExtensionState initialState(ExtensionDescriptor descriptor) {
@@ -135,8 +236,124 @@ public final class ExtensionRegistry {
         return ExtensionState.ACTIVE;
     }
 
+    private static boolean requires(String dependentId, String dependencyId, Map<String, Entry> entries) {
+        Entry dependent = entries.get(dependentId);
+        if (dependent == null) {
+            return false;
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        return requiresVisit(dependencyId, dependent, entries, seen);
+    }
+
+    private static boolean requiresVisit(String targetId, Entry current, Map<String, Entry> entries,
+            Set<String> seen) {
+        for (ExtensionDependency dependency : current.descriptor.dependencies()) {
+            if (dependency.optional()) {
+                continue;
+            }
+            String depId = dependency.extensionId();
+            if (!seen.add(depId)) {
+                continue;
+            }
+            if (depId.equals(targetId)) {
+                return true;
+            }
+            Entry dep = entries.get(depId);
+            if (dep != null && requiresVisit(targetId, dep, entries, seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Direct mandatory dependents of {@code extensionId}, sorted for deterministic diagnostics. */
+    public static synchronized List<String> directDependents(String extensionId) {
+        ArrayList<String> result = new ArrayList<>();
+        for (Entry entry : ENTRIES.values()) {
+            for (ExtensionDependency dependency : entry.descriptor.dependencies()) {
+                if (!dependency.optional() && dependency.extensionId().equals(extensionId)
+                        && !entry.descriptor.extensionId().equals(extensionId)) {
+                    result.add(entry.descriptor.extensionId());
+                    break;
+                }
+            }
+        }
+        Collections.sort(result);
+        return List.copyOf(result);
+    }
+
+    /**
+     * All registered extensions that transitively require {@code extensionId}, ordered from the
+     * farthest dependent towards the direct dependent (safe cascade disable / uninstall order).
+     */
+    public static synchronized List<String> dependents(String extensionId) {
+        ArrayList<String> order = new ArrayList<>();
+        collectDependents(extensionId, ENTRIES, new LinkedHashSet<>(), new LinkedHashSet<>(), order);
+        order.remove(extensionId);
+        return List.copyOf(order);
+    }
+
+    private static void collectDependents(String current, Map<String, Entry> entries,
+            Set<String> visiting, Set<String> done, List<String> order) {
+        if (!visiting.add(current)) {
+            return;
+        }
+        for (Entry entry : entries.values()) {
+            String id = entry.descriptor.extensionId();
+            if (id.equals(current) || done.contains(id)) {
+                continue;
+            }
+            if (requires(id, current, entries)) {
+                collectDependents(id, entries, visiting, done, order);
+                if (!order.contains(id)) {
+                    done.add(id);
+                    order.add(id);
+                }
+            }
+        }
+        visiting.remove(current);
+    }
+
+    private static List<String> orderedDependents(String extensionId, Map<String, Entry> entries) {
+        ArrayList<String> order = new ArrayList<>();
+        collectDependents(extensionId, entries, new LinkedHashSet<>(), new LinkedHashSet<>(), order);
+        order.remove(extensionId);
+        return order;
+    }
+
+    /** Dependencies first topological order for a single descriptor graph (excluding already ACTIVE). */
+    private static List<String> dependencyFirstOrder(String extensionId, Map<String, Entry> entries) {
+        ArrayList<String> order = new ArrayList<>();
+        visitDependencies(extensionId, entries, new LinkedHashSet<>(), order);
+        return order;
+    }
+
+    private static void visitDependencies(String id, Map<String, Entry> entries, Set<String> seen,
+            List<String> order) {
+        if (id == null || !seen.add(id)) {
+            return;
+        }
+        Entry entry = entries.get(id);
+        if (entry == null) {
+            return;
+        }
+        for (ExtensionDependency dependency : entry.descriptor.dependencies()) {
+            if (dependency.optional()) {
+                continue;
+            }
+            Entry dep = entries.get(dependency.extensionId());
+            if (dep == null) {
+                continue;
+            }
+            if (dep.state != ExtensionState.ACTIVE) {
+                visitDependencies(dependency.extensionId(), entries, seen, order);
+            }
+        }
+        order.add(id);
+    }
+
     /** Registers one extension after validating identity, conflicts, dependencies and compatibility. */
-    public static synchronized boolean register(ExtensionDescriptor descriptor) {
+    public static boolean register(ExtensionDescriptor descriptor) {
         if (descriptor == null) {
             return false;
         }
@@ -148,48 +365,61 @@ public final class ExtensionRegistry {
      * descriptors in the same batch. A single invalid descriptor rejects the whole batch so a
      * failed addon registration never leaves half of its extensions active.
      */
-    public static synchronized boolean registerAll(Collection<ExtensionDescriptor> descriptors) {
+    public static boolean registerAll(Collection<ExtensionDescriptor> descriptors) {
         if (descriptors == null || descriptors.isEmpty()) {
             return false;
         }
-        Map<String, Entry> candidate = new LinkedHashMap<>(ENTRIES);
-        List<ExtensionDescriptor> accepted = new ArrayList<>();
-        for (ExtensionDescriptor descriptor : descriptors) {
-            if (!validBasic(descriptor)) {
-                diagnostic("ERROR", "INVALID_EXTENSION_DESCRIPTOR", source(descriptor), "extension registration rejected: "
-                        + (descriptor == null ? "<null>" : descriptor.extensionId()));
+        boolean changed;
+        synchronized (ExtensionRegistry.class) {
+            Map<String, Entry> candidate = new LinkedHashMap<>(ENTRIES);
+            List<ExtensionDescriptor> accepted = new ArrayList<>();
+            for (ExtensionDescriptor descriptor : descriptors) {
+                if (!validBasic(descriptor)) {
+                    diagnostic("ERROR", "INVALID_EXTENSION_DESCRIPTOR", source(descriptor),
+                            "extension registration rejected: "
+                                    + (descriptor == null ? "<null>" : descriptor.extensionId()));
+                    return false;
+                }
+                if (candidate.containsKey(descriptor.extensionId())) {
+                    diagnostic("ERROR", "DUPLICATE_EXTENSION_ID", source(descriptor), descriptor.extensionId());
+                    return false;
+                }
+                if (!descriptor.compatibleWith(com.genecore.api.GeneCoreApi.API_VERSION.toString())) {
+                    diagnostic("ERROR", "EXTENSION_INCOMPATIBLE", source(descriptor), descriptor.extensionId());
+                    return false;
+                }
+                ExtensionState state = initialState(descriptor);
+                Entry entry = new Entry(descriptor.withEnabled(state == ExtensionState.ACTIVE),
+                        state, state == ExtensionState.ACTIVE ? "" : "declared disabled", ++sequence);
+                candidate.put(descriptor.extensionId(), entry);
+                accepted.add(descriptor);
+            }
+            if (hasAnyCycle(candidate)) {
+                diagnostic("ERROR", "EXTENSION_DEPENDENCY_CYCLE", source(accepted.get(0)),
+                        "dependency cycle detected in extension batch");
                 return false;
             }
-            if (candidate.containsKey(descriptor.extensionId())) {
-                diagnostic("ERROR", "DUPLICATE_EXTENSION_ID", source(descriptor), descriptor.extensionId());
-                return false;
+            for (ExtensionDescriptor descriptor : accepted) {
+                Map<String, Entry> others = new LinkedHashMap<>(candidate);
+                others.remove(descriptor.extensionId());
+                String code = failureCode(descriptor.withEnabled(true), others);
+                if (!code.isEmpty()) {
+                    diagnostic("ERROR", code, source(descriptor), "extension registration rejected: "
+                            + descriptor.extensionId());
+                    return false;
+                }
             }
-            if (!descriptor.compatibleWith(com.genecore.api.GeneCoreApi.API_VERSION.toString())) {
-                diagnostic("ERROR", "EXTENSION_INCOMPATIBLE", source(descriptor), descriptor.extensionId());
-                return false;
+            ENTRIES.clear();
+            ENTRIES.putAll(candidate);
+            bump();
+            changed = true;
+            if (!accepted.isEmpty()) {
+                diagnostic("INFO", "EXTENSION_REGISTERED", source(accepted.get(0)),
+                        "registered " + accepted.size() + " extension descriptor(s)");
             }
-            ExtensionState state = initialState(descriptor);
-            Entry entry = new Entry(descriptor.withEnabled(state == ExtensionState.ACTIVE),
-                    state, state == ExtensionState.ACTIVE ? "" : "declared disabled", ++sequence);
-            candidate.put(descriptor.extensionId(), entry);
-            accepted.add(descriptor);
         }
-        for (ExtensionDescriptor descriptor : accepted) {
-            Map<String, Entry> others = new LinkedHashMap<>(candidate);
-            others.remove(descriptor.extensionId());
-            String code = failureCode(descriptor.withEnabled(true), others);
-            if (!code.isEmpty()) {
-                diagnostic("ERROR", code, source(descriptor), "extension registration rejected: "
-                        + descriptor.extensionId());
-                return false;
-            }
-        }
-        ENTRIES.clear();
-        ENTRIES.putAll(candidate);
-        bump();
-        if (!accepted.isEmpty()) {
-            diagnostic("INFO", "EXTENSION_REGISTERED", source(accepted.get(0)),
-                    "registered " + accepted.size() + " extension descriptor(s)");
+        if (changed) {
+            ContributionRegistry.notifyLifecycleChanged();
         }
         return true;
     }
@@ -203,23 +433,46 @@ public final class ExtensionRegistry {
         return entry != null && entry.state == ExtensionState.ACTIVE;
     }
 
-    /** Marks a declared extension ACTIVE after its contribution was committed successfully. */
-    public static synchronized boolean markActive(String extensionId) {
-        Entry entry = extensionId == null ? null : ENTRIES.get(extensionId);
-        if (entry == null) {
-            return false;
+    /** Marks a declared extension ACTIVE only after re-validating dependencies, version and conflicts. */
+    public static boolean markActive(String extensionId) {
+        boolean changed = false;
+        boolean result = false;
+        synchronized (ExtensionRegistry.class) {
+            Entry entry = extensionId == null ? null : ENTRIES.get(extensionId);
+            if (entry == null) {
+                return false;
+            }
+            if (entry.state == ExtensionState.ACTIVE) {
+                return true;
+            }
+            if (entry.state == ExtensionState.DISABLED || entry.state == ExtensionState.SHUTTING_DOWN) {
+                diagnostic("ERROR", "EXTENSION_ACTIVATION_REJECTED", source(entry.descriptor),
+                        extensionId + " cannot be marked ACTIVE from state " + entry.state);
+                return false;
+            }
+            Map<String, Entry> others = new LinkedHashMap<>(ENTRIES);
+            others.remove(extensionId);
+            String code = failureCode(entry.descriptor.withEnabled(true), others);
+            if (!code.isEmpty()) {
+                entry.state = ExtensionState.FAILED;
+                entry.detail = code;
+                bump();
+                diagnostic("ERROR", code, source(entry.descriptor),
+                        extensionId + " activation rejected: " + code);
+            } else {
+                entry.descriptor = entry.descriptor.withEnabled(true);
+                entry.state = ExtensionState.ACTIVE;
+                entry.detail = "";
+                entry.cascadeDisabled = false;
+                bump();
+                changed = true;
+                result = true;
+            }
         }
-        if (entry.state == ExtensionState.ACTIVE) {
-            return true;
+        if (changed) {
+            ContributionRegistry.notifyLifecycleChanged();
         }
-        if (entry.state == ExtensionState.DISABLED || entry.state == ExtensionState.FAILED
-                || entry.state == ExtensionState.SHUTTING_DOWN) {
-            return false;
-        }
-        entry.state = ExtensionState.ACTIVE;
-        entry.detail = "";
-        bump();
-        return true;
+        return result;
     }
 
     public static synchronized ExtensionState stateOf(String extensionId) {
@@ -227,45 +480,224 @@ public final class ExtensionRegistry {
         return entry == null ? ExtensionState.DISCOVERED : entry.state;
     }
 
-    public static synchronized boolean setEnabled(String extensionId, boolean enabled) {
-        Entry entry = extensionId == null ? null : ENTRIES.get(extensionId);
-        if (entry == null) {
-            return false;
+    /** Legacy boolean toggle: disabling uses CASCADE so no dependent ever stays ACTIVE. */
+    public static boolean setEnabled(String extensionId, boolean enabled) {
+        return setEnabled(extensionId, enabled, DependencyPolicy.CASCADE).success();
+    }
+
+    /** Dependency-aware enable/disable with explicit policy and diagnostic result. */
+    public static DependencyChangeResult setEnabled(String extensionId, boolean enabled,
+            DependencyPolicy policy) {
+        DependencyPolicy effectivePolicy = policy == null ? DependencyPolicy.CASCADE : policy;
+        Transition transition;
+        DependencyChangeResult result;
+        synchronized (ExtensionRegistry.class) {
+            Entry entry = extensionId == null ? null : ENTRIES.get(extensionId);
+            if (entry == null) {
+                result = new DependencyChangeResult(false, "EXTENSION_NOT_FOUND",
+                        "extension not registered: " + extensionId, List.of());
+                return result;
+            }
+            if (!enabled) {
+                result = disableInternal(entry, effectivePolicy);
+                transition = result.success() ? new Transition(true, List.of(), result.affected()) : null;
+            } else {
+                result = enableInternal(entry);
+                transition = result.success() ? new Transition(true, List.of(), result.affected()) : null;
+            }
         }
-        if (enabled && entry.state == ExtensionState.ACTIVE) {
-            return true;
+        if (transition != null) {
+            ContributionRegistry.notifyLifecycleChanged();
         }
-        if (enabled) {
+        return result;
+    }
+
+    private static DependencyChangeResult disableInternal(Entry target, DependencyPolicy policy) {
+        String id = target.descriptor.extensionId();
+        List<String> affected = orderedDependents(id, ENTRIES);
+        if (policy == DependencyPolicy.REJECT && !affected.isEmpty()) {
+            diagnostic("ERROR", "EXTENSION_DEPENDENTS_ACTIVE", source(target.descriptor),
+                    "disable rejected for " + id + "; dependents=" + affected);
+            return new DependencyChangeResult(false, "EXTENSION_DEPENDENTS_ACTIVE",
+                    "extension " + id + " is required by " + affected, affected);
+        }
+        if (target.state == ExtensionState.DISABLED) {
+            return new DependencyChangeResult(true, "", "already disabled", affected);
+        }
+        ArrayList<String> actuallyChanged = new ArrayList<>();
+        for (String dependentId : affected) {
+            Entry dependent = ENTRIES.get(dependentId);
+            if (dependent == null) {
+                continue;
+            }
+            if (dependent.state == ExtensionState.ACTIVE) {
+                dependent.state = ExtensionState.DISABLED;
+                dependent.cascadeDisabled = true;
+                dependent.detail = "dependency " + id + " disabled";
+                dependent.descriptor = dependent.descriptor.withEnabled(false);
+                bump();
+                actuallyChanged.add(dependentId);
+                diagnostic("WARN", "EXTENSION_CASCADE_DISABLED", source(dependent.descriptor),
+                        dependentId + " disabled because dependency " + id + " was disabled");
+            }
+        }
+        target.descriptor = target.descriptor.withEnabled(false);
+        target.state = ExtensionState.DISABLED;
+        target.cascadeDisabled = false;
+        target.detail = "disabled by runtime toggle";
+        bump();
+        actuallyChanged.add(id);
+        diagnostic("INFO", "EXTENSION_DISABLED", source(target.descriptor), id);
+        return new DependencyChangeResult(true, "", "", actuallyChanged);
+    }
+
+    private static DependencyChangeResult enableInternal(Entry target) {
+        String id = target.descriptor.extensionId();
+        List<String> order = dependencyFirstOrder(id, ENTRIES);
+        Map<String, Entry> rollback = snapshotEntries();
+        ArrayList<String> affected = new ArrayList<>();
+        for (String candidateId : order) {
+            Entry entry = ENTRIES.get(candidateId);
+            if (entry == null) {
+                continue;
+            }
+            if (entry.state == ExtensionState.ACTIVE) {
+                continue;
+            }
             Map<String, Entry> others = new LinkedHashMap<>(ENTRIES);
-            others.remove(entry.descriptor.extensionId());
+            others.remove(candidateId);
+            String code = failureCode(entry.descriptor.withEnabled(true), others);
+            if (!code.isEmpty()) {
+                restoreEntries(rollback);
+                diagnostic("ERROR", code, source(entry.descriptor),
+                        "enable rejected for " + candidateId + ": " + code);
+                return new DependencyChangeResult(false, code,
+                        "cannot enable " + candidateId + ": " + code, affected);
+            }
+            entry.descriptor = entry.descriptor.withEnabled(true);
+            entry.state = ExtensionState.ACTIVE;
+            entry.detail = "";
+            entry.cascadeDisabled = false;
+            bump();
+            affected.add(candidateId);
+        }
+        // Restore cascade-disabled dependents in dependency-first topological order.
+        ArrayList<String> cascadeCandidates = new ArrayList<>();
+        for (Entry entry : ENTRIES.values()) {
+            if (entry.cascadeDisabled && entry.state == ExtensionState.DISABLED
+                    && requires(entry.descriptor.extensionId(), id, ENTRIES)) {
+                cascadeCandidates.add(entry.descriptor.extensionId());
+            }
+        }
+        cascadeCandidates.sort((a, b) -> {
+            if (requires(a, b, ENTRIES)) {
+                return 1;
+            }
+            if (requires(b, a, ENTRIES)) {
+                return -1;
+            }
+            return a.compareTo(b);
+        });
+        String dependentFailure = "";
+        for (String dependentId : cascadeCandidates) {
+            Entry entry = ENTRIES.get(dependentId);
+            if (entry == null || entry.state == ExtensionState.ACTIVE) {
+                continue;
+            }
+            Map<String, Entry> others = new LinkedHashMap<>(ENTRIES);
+            others.remove(dependentId);
             String code = failureCode(entry.descriptor.withEnabled(true), others);
             if (!code.isEmpty()) {
                 entry.state = ExtensionState.FAILED;
                 entry.detail = code;
                 bump();
-                diagnostic("ERROR", code, source(entry.descriptor), entry.descriptor.extensionId());
-                return false;
+                diagnostic("ERROR", code, source(entry.descriptor),
+                        "dependent " + dependentId + " re-enable failed: " + code);
+                if (dependentFailure.isEmpty()) {
+                    dependentFailure = code;
+                }
+                continue;
             }
+            entry.descriptor = entry.descriptor.withEnabled(true);
+            entry.state = ExtensionState.ACTIVE;
+            entry.detail = "";
+            entry.cascadeDisabled = false;
+            bump();
+            affected.add(dependentId);
+            diagnostic("INFO", "EXTENSION_ENABLED", source(entry.descriptor), dependentId);
         }
-        entry.descriptor = entry.descriptor.withEnabled(enabled);
-        entry.state = enabled ? ExtensionState.ACTIVE : ExtensionState.DISABLED;
-        entry.detail = enabled ? "" : "disabled by runtime toggle";
-        bump();
-        diagnostic("INFO", enabled ? "EXTENSION_ENABLED" : "EXTENSION_DISABLED",
-                source(entry.descriptor), entry.descriptor.extensionId());
-        return true;
+        if (!affected.contains(id)) {
+            return new DependencyChangeResult(!dependentFailure.isEmpty() ? false : true, dependentFailure,
+                    dependentFailure, affected);
+        }
+        diagnostic("INFO", "EXTENSION_ENABLED", source(target.descriptor), id);
+        if (!dependentFailure.isEmpty()) {
+            return new DependencyChangeResult(false, "EXTENSION_DEPENDENT_REENABLE_FAILED",
+                    dependentFailure, affected);
+        }
+        return new DependencyChangeResult(true, "", "", affected);
     }
 
-    /** Removes a runtime extension declaration and reports whether it existed. */
-    public static synchronized boolean uninstall(String extensionId) {
-        Entry removed = extensionId == null ? null : ENTRIES.remove(extensionId);
-        if (removed == null) {
-            return false;
+    private static Map<String, Entry> snapshotEntries() {
+        LinkedHashMap<String, Entry> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, Entry> e : ENTRIES.entrySet()) {
+            copy.put(e.getKey(), e.getValue().copy());
         }
-        removed.state = ExtensionState.SHUTTING_DOWN;
-        bump();
-        diagnostic("INFO", "EXTENSION_UNINSTALLED", source(removed.descriptor), extensionId);
-        return true;
+        return copy;
+    }
+
+    private static void restoreEntries(Map<String, Entry> snapshot) {
+        ENTRIES.clear();
+        ENTRIES.putAll(snapshot);
+    }
+
+    /** Uninstalls only when no other registered extension depends on this one (strict policy). */
+    public static boolean uninstall(String extensionId) {
+        return uninstall(extensionId, false);
+    }
+
+    /** Explicit cascade uninstall: removes mandatory dependents first, then the target. */
+    public static boolean uninstallCascade(String extensionId) {
+        return uninstall(extensionId, true);
+    }
+
+    /** Explicit uninstall variants: strict default rejects dependents, cascade removes them too. */
+    public static boolean uninstall(String extensionId, boolean cascade) {
+        List<String> purged = new ArrayList<>();
+        boolean removed;
+        synchronized (ExtensionRegistry.class) {
+            Entry entry = extensionId == null ? null : ENTRIES.get(extensionId);
+            if (entry == null) {
+                return false;
+            }
+            List<String> dependents = orderedDependents(extensionId, ENTRIES);
+            if (!cascade && !dependents.isEmpty()) {
+                diagnostic("ERROR", "EXTENSION_UNINSTALL_BLOCKED", source(entry.descriptor),
+                        "uninstall rejected for " + extensionId + "; dependents=" + dependents);
+                return false;
+            }
+            ArrayList<String> idsToRemove = new ArrayList<>(dependents);
+            if (!idsToRemove.contains(extensionId)) {
+                idsToRemove.add(extensionId);
+            }
+            for (String id : idsToRemove) {
+                Entry removedEntry = ENTRIES.remove(id);
+                if (removedEntry != null) {
+                    removedEntry.state = ExtensionState.SHUTTING_DOWN;
+                    purged.add(id);
+                    bump();
+                    diagnostic("INFO", "EXTENSION_UNINSTALLED", source(removedEntry.descriptor), id);
+                }
+            }
+            removed = !purged.isEmpty();
+        }
+        if (removed) {
+            for (String id : purged) {
+                ContributionRegistry.purgeExtension(id);
+            }
+            ContributionRegistry.notifyLifecycleChanged();
+        }
+        return removed;
     }
 
     public static synchronized ExtensionStatus status(String extensionId) {
@@ -315,31 +747,37 @@ public final class ExtensionRegistry {
         return Collections.unmodifiableList(new ArrayList<>(DIAGNOSTICS));
     }
 
-    public static synchronized void reset() {
-        ENTRIES.clear();
-        DIAGNOSTICS.clear();
-        version++;
+    public static void reset() {
+        synchronized (ExtensionRegistry.class) {
+            ENTRIES.clear();
+            DIAGNOSTICS.clear();
+            version++;
+            sequence = 0L;
+        }
+        ContributionRegistry.notifyLifecycleChanged();
     }
 
     public static synchronized Snapshot snapshotState() {
         LinkedHashMap<String, Entry> copy = new LinkedHashMap<>();
         for (Map.Entry<String, Entry> entry : ENTRIES.entrySet()) {
-            Entry value = entry.getValue();
-            copy.put(entry.getKey(), new Entry(value.descriptor, value.state, value.detail, value.sequence));
+            copy.put(entry.getKey(), entry.getValue().copy());
         }
         return new Snapshot(copy, new ArrayList<>(DIAGNOSTICS), version, sequence);
     }
 
-    public static synchronized void restoreState(Snapshot snapshot) {
+    public static void restoreState(Snapshot snapshot) {
         if (snapshot == null) {
             return;
         }
-        ENTRIES.clear();
-        ENTRIES.putAll(snapshot.entries);
-        DIAGNOSTICS.clear();
-        DIAGNOSTICS.addAll(snapshot.diagnostics);
-        version = snapshot.version;
-        sequence = snapshot.sequence;
+        synchronized (ExtensionRegistry.class) {
+            ENTRIES.clear();
+            ENTRIES.putAll(snapshot.entries);
+            DIAGNOSTICS.clear();
+            DIAGNOSTICS.addAll(snapshot.diagnostics);
+            version = snapshot.version;
+            sequence = snapshot.sequence;
+        }
+        ContributionRegistry.notifyLifecycleChanged();
     }
 
     public static final class Snapshot {

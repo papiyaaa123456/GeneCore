@@ -10,6 +10,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import com.genecore.foundation.extension.ContributionRegistry;
+import com.genecore.foundation.extension.ExtensionRegistry;
+
 /**
  * Registry of appearance trait definitions. Built-ins describe all 20 existing appearance genes
  * (palette, layering, aura, scaling and legacy visual flags); addons register new traits through
@@ -18,10 +21,41 @@ import java.util.Set;
 public final class AppearanceTraitRegistry {
     private static final Map<String, AppearanceTraitSpec> TRAITS = new LinkedHashMap<>();
     private static final Set<String> EXTENSION_IDS = new LinkedHashSet<>();
+    private static final Map<String, String> CONTRIBUTIONS = new LinkedHashMap<>();
+    private static final Map<String, String> OWNERS = new LinkedHashMap<>();
     private static volatile boolean frozen = false;
     private static volatile long version = 1;
 
     private AppearanceTraitRegistry() {
+    }
+
+    private static synchronized void bumpVersion() {
+        version++;
+    }
+
+    private static boolean active(String id) {
+        String contribution = CONTRIBUTIONS.get(id);
+        if (contribution != null && !contribution.isEmpty()) {
+            return ContributionRegistry.isActive(contribution);
+        }
+        String extension = OWNERS.get(id);
+        return extension == null || extension.isEmpty() || ExtensionRegistry.isActive(extension);
+    }
+
+    public static synchronized void removeExtension(String extensionId) {
+        boolean changed = false;
+        for (String id : new ArrayList<>(EXTENSION_IDS)) {
+            if (extensionId.equals(OWNERS.get(id))) {
+                TRAITS.remove(id);
+                EXTENSION_IDS.remove(id);
+                CONTRIBUTIONS.remove(id);
+                OWNERS.remove(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
     }
 
     private static String tex(String name) {
@@ -33,6 +67,8 @@ public final class AppearanceTraitRegistry {
     }
 
     static {
+        ContributionRegistry.registerCleanupHook(AppearanceTraitRegistry::removeExtension);
+        ContributionRegistry.registerChangeListener(AppearanceTraitRegistry::bumpVersion);
         registerBuiltin(AppearanceTraitSpec.builder("chicken_feather").priority(40)
                 .flag("feather")
                 .layer(AppearanceLayerSpec.overlay("overlay.feather", tex("feather_overlay.png"), 20, false, true))
@@ -140,6 +176,11 @@ public final class AppearanceTraitRegistry {
     }
 
     public static synchronized AppearanceTraitSpec registerExtension(String ownerNamespace, AppearanceTraitSpec spec) {
+        return registerExtension(ownerNamespace, "", "", spec);
+    }
+
+    public static synchronized AppearanceTraitSpec registerExtension(String ownerNamespace, String extensionId,
+            String contributionId, AppearanceTraitSpec spec) {
         if (frozen) {
             throw new IllegalStateException("appearance trait registry is frozen");
         }
@@ -166,6 +207,12 @@ public final class AppearanceTraitRegistry {
         }
         TRAITS.put(id, spec);
         EXTENSION_IDS.add(id);
+        if (extensionId != null && !extensionId.isBlank()) {
+            OWNERS.put(id, extensionId);
+        }
+        if (contributionId != null && !contributionId.isBlank()) {
+            CONTRIBUTIONS.put(id, contributionId);
+        }
         version++;
         return spec;
     }
@@ -208,7 +255,7 @@ public final class AppearanceTraitRegistry {
             return null;
         }
         String key = resolveTraitId(id);
-        return TRAITS.get(key);
+        return active(key) ? TRAITS.get(key) : null;
     }
 
     public static synchronized boolean contains(String id) {
@@ -225,11 +272,23 @@ public final class AppearanceTraitRegistry {
     }
 
     public static synchronized Collection<AppearanceTraitSpec> all() {
-        return Collections.unmodifiableList(new ArrayList<>(TRAITS.values()));
+        ArrayList<AppearanceTraitSpec> result = new ArrayList<>();
+        for (Map.Entry<String, AppearanceTraitSpec> entry : TRAITS.entrySet()) {
+            if (active(entry.getKey())) {
+                result.add(entry.getValue());
+            }
+        }
+        return Collections.unmodifiableList(result);
     }
 
     public static synchronized List<String> ids() {
-        return List.copyOf(TRAITS.keySet());
+        ArrayList<String> result = new ArrayList<>();
+        for (String id : TRAITS.keySet()) {
+            if (active(id)) {
+                result.add(id);
+            }
+        }
+        return List.copyOf(result);
     }
 
     public static synchronized long version() {
@@ -245,6 +304,8 @@ public final class AppearanceTraitRegistry {
             TRAITS.remove(id);
         }
         EXTENSION_IDS.clear();
+        CONTRIBUTIONS.clear();
+        OWNERS.clear();
         frozen = false;
         version++;
     }
@@ -252,19 +313,24 @@ public final class AppearanceTraitRegistry {
     static final class Snapshot {
         private final Map<String, AppearanceTraitSpec> traits;
         private final Set<String> extensionIds;
+        private final Map<String, String> contributions;
+        private final Map<String, String> owners;
         private final boolean frozen;
         private final long version;
 
-        private Snapshot(Map<String, AppearanceTraitSpec> traits, Set<String> extensionIds, boolean frozen, long version) {
+        private Snapshot(Map<String, AppearanceTraitSpec> traits, Set<String> extensionIds,
+                Map<String, String> contributions, Map<String, String> owners, boolean frozen, long version) {
             this.traits = new LinkedHashMap<>(traits);
             this.extensionIds = new LinkedHashSet<>(extensionIds);
+            this.contributions = new LinkedHashMap<>(contributions);
+            this.owners = new LinkedHashMap<>(owners);
             this.frozen = frozen;
             this.version = version;
         }
     }
 
     static synchronized Snapshot snapshotState() {
-        return new Snapshot(TRAITS, EXTENSION_IDS, frozen, version);
+        return new Snapshot(TRAITS, EXTENSION_IDS, CONTRIBUTIONS, OWNERS, frozen, version);
     }
 
     static synchronized void restoreState(Snapshot snapshot) {
@@ -275,6 +341,10 @@ public final class AppearanceTraitRegistry {
         TRAITS.putAll(snapshot.traits);
         EXTENSION_IDS.clear();
         EXTENSION_IDS.addAll(snapshot.extensionIds);
+        CONTRIBUTIONS.clear();
+        CONTRIBUTIONS.putAll(snapshot.contributions);
+        OWNERS.clear();
+        OWNERS.putAll(snapshot.owners);
         frozen = snapshot.frozen;
         version = snapshot.version;
     }

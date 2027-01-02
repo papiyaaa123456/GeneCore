@@ -8,6 +8,8 @@ import com.genecore.api.Diagnostic;
 import com.genecore.api.ValidationResult;
 import com.genecore.extension.ExtensionPlatform;
 import com.genecore.extension.Sourced;
+import com.genecore.foundation.extension.ContributionRegistry;
+import com.genecore.foundation.extension.ExtensionRegistry;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
@@ -21,8 +23,35 @@ import java.util.Optional;
 public final class ConfigRegistry
 implements ConfigQuery {
     private final Map<String, SchemaHolder> schemas = new LinkedHashMap<String, SchemaHolder>();
+    private final Map<String, String> schemaContributions = new LinkedHashMap<>();
+    private final Map<String, String> schemaExtensions = new LinkedHashMap<>();
     private final List<Diagnostic> conflicts = new ArrayList<Diagnostic>();
     private final List<Diagnostic> validationDiagnostics = new ArrayList<Diagnostic>();
+
+    private boolean active(String schemaId) {
+        String contribution = this.schemaContributions.get(schemaId);
+        if (contribution != null && !contribution.isEmpty()) {
+            return ContributionRegistry.isActive(contribution);
+        }
+        String extension = this.schemaExtensions.get(schemaId);
+        return extension == null || extension.isEmpty() || ExtensionRegistry.isActive(extension);
+    }
+
+    public boolean removeExtension(String extensionId) {
+        if (extensionId == null || extensionId.isEmpty()) {
+            return false;
+        }
+        boolean changed = false;
+        for (String id : new ArrayList<>(this.schemas.keySet())) {
+            if (extensionId.equals(this.schemaExtensions.get(id))) {
+                this.schemas.remove(id);
+                this.schemaContributions.remove(id);
+                this.schemaExtensions.remove(id);
+                changed = true;
+            }
+        }
+        return changed;
+    }
 
     public boolean validate(ConfigSchemaSpec spec, ContentOrigin origin, boolean addon, List<Diagnostic> out) {
         if (spec == null) {
@@ -76,6 +105,11 @@ implements ConfigQuery {
     }
 
     public boolean register(ConfigSchemaSpec spec, ContentOrigin origin, boolean addon, List<Diagnostic> out) {
+        return register(spec, origin, addon, out, "", "");
+    }
+
+    public boolean register(ConfigSchemaSpec spec, ContentOrigin origin, boolean addon, List<Diagnostic> out,
+            String extensionId, String contributionId) {
         if (spec != null && this.schemas.containsKey(spec.schemaId())) {
             this.conflicts.add(Diagnostic.error("DUPLICATE_CONFIG_SCHEMA",
                     origin == null ? "config" : origin.id(), spec.schemaId()));
@@ -84,6 +118,12 @@ implements ConfigQuery {
             return false;
         }
         this.schemas.put(spec.schemaId(), new SchemaHolder(spec, origin == null ? ContentOrigin.coreOrigin() : origin));
+        if (extensionId != null && !extensionId.isBlank()) {
+            this.schemaExtensions.put(spec.schemaId(), extensionId);
+        }
+        if (contributionId != null && !contributionId.isBlank()) {
+            this.schemaContributions.put(spec.schemaId(), contributionId);
+        }
         return true;
     }
 
@@ -95,6 +135,8 @@ implements ConfigQuery {
 
     public void clear() {
         this.schemas.clear();
+        this.schemaContributions.clear();
+        this.schemaExtensions.clear();
         this.conflicts.clear();
         this.validationDiagnostics.clear();
     }
@@ -102,10 +144,13 @@ implements ConfigQuery {
     /** Package-private snapshot used by {@link ExtensionPlatform} to roll back a failed commit batch. */
     static final class Snapshot {
         final Map<String, SchemaHolder> schemas = new LinkedHashMap<>();
+        final Map<String, String> schemaContributions = new LinkedHashMap<>();
+        final Map<String, String> schemaExtensions = new LinkedHashMap<>();
         final List<Diagnostic> conflicts = new ArrayList<>();
         final List<Diagnostic> validationDiagnostics = new ArrayList<>();
 
-        Snapshot(Map<String, SchemaHolder> schemas, List<Diagnostic> conflicts,
+        Snapshot(Map<String, SchemaHolder> schemas, Map<String, String> schemaContributions,
+                Map<String, String> schemaExtensions, List<Diagnostic> conflicts,
                 List<Diagnostic> validationDiagnostics) {
             for (Map.Entry<String, SchemaHolder> entry : schemas.entrySet()) {
                 SchemaHolder source = entry.getValue();
@@ -114,13 +159,16 @@ implements ConfigQuery {
                 copy.values.putAll(source.values);
                 this.schemas.put(entry.getKey(), copy);
             }
+            this.schemaContributions.putAll(schemaContributions);
+            this.schemaExtensions.putAll(schemaExtensions);
             this.conflicts.addAll(conflicts);
             this.validationDiagnostics.addAll(validationDiagnostics);
         }
     }
 
     Snapshot snapshotState() {
-        return new Snapshot(this.schemas, this.conflicts, this.validationDiagnostics);
+        return new Snapshot(this.schemas, this.schemaContributions, this.schemaExtensions,
+                this.conflicts, this.validationDiagnostics);
     }
 
     void restoreState(Snapshot snapshot) {
@@ -135,6 +183,8 @@ implements ConfigQuery {
             copy.values.putAll(source.values);
             this.schemas.put(entry.getKey(), copy);
         }
+        this.schemaContributions.putAll(snapshot.schemaContributions);
+        this.schemaExtensions.putAll(snapshot.schemaExtensions);
         this.conflicts.addAll(snapshot.conflicts);
         this.validationDiagnostics.addAll(snapshot.validationDiagnostics);
     }
@@ -151,15 +201,20 @@ implements ConfigQuery {
         if (dot <= 0) {
             return null;
         }
-        return this.schemas.get(fullKey.substring(0, dot));
+        String schemaId = fullKey.substring(0, dot);
+        return active(schemaId) ? this.schemas.get(schemaId) : null;
     }
 
     @Override
     public List<ConfigEntryView> all() {
         ArrayList<ConfigEntryView> views = new ArrayList<ConfigEntryView>();
-        for (SchemaHolder holder : this.schemas.values()) {
-            for (ConfigSchemaSpec.EntrySpec entry : holder.spec.entries()) {
-                views.add(this.view(holder, entry));
+        for (Map.Entry<String, SchemaHolder> entry : this.schemas.entrySet()) {
+            if (!active(entry.getKey())) {
+                continue;
+            }
+            SchemaHolder holder = entry.getValue();
+            for (ConfigSchemaSpec.EntrySpec specEntry : holder.spec.entries()) {
+                views.add(this.view(holder, specEntry));
             }
         }
         return Collections.unmodifiableList(views);
@@ -194,7 +249,11 @@ implements ConfigQuery {
         if (dot <= 0 || dot + 1 >= fullKey.length()) {
             return null;
         }
-        SchemaHolder holder = this.schemas.get(fullKey.substring(0, dot));
+        String schemaId = fullKey.substring(0, dot);
+        if (!active(schemaId)) {
+            return null;
+        }
+        SchemaHolder holder = this.schemas.get(schemaId);
         if (holder == null) {
             return null;
         }
@@ -250,7 +309,11 @@ implements ConfigQuery {
     @Override
     public List<Diagnostic> validateAll() {
         this.validationDiagnostics.clear();
-        for (SchemaHolder holder : this.schemas.values()) {
+        for (Map.Entry<String, SchemaHolder> mapEntry : this.schemas.entrySet()) {
+            if (!active(mapEntry.getKey())) {
+                continue;
+            }
+            SchemaHolder holder = mapEntry.getValue();
             for (ConfigSchemaSpec.EntrySpec entry : holder.spec.entries()) {
                 ValidationResult check = holder.spec.validateRaw(entry, holder.values.get(entry.key()));
                 if (!check.failed()) continue;
@@ -263,7 +326,11 @@ implements ConfigQuery {
     @Override
     public JsonObject exportValues() {
         JsonObject root = new JsonObject();
-        for (SchemaHolder holder : this.schemas.values()) {
+        for (Map.Entry<String, SchemaHolder> mapEntry : this.schemas.entrySet()) {
+            if (!active(mapEntry.getKey())) {
+                continue;
+            }
+            SchemaHolder holder = mapEntry.getValue();
             JsonObject schema = new JsonObject();
             schema.addProperty("version", holder.spec.version());
             JsonObject values = new JsonObject();
@@ -285,7 +352,7 @@ implements ConfigQuery {
         for (Map.Entry<String, JsonElement> entry : root.entrySet()) {
             int version;
             SchemaHolder holder = this.schemas.get(entry.getKey());
-            if (holder == null || !entry.getValue().isJsonObject()) continue;
+            if (holder == null || !active(entry.getKey()) || !entry.getValue().isJsonObject()) continue;
             JsonObject schemaObject = entry.getValue().getAsJsonObject();
             int n = version = schemaObject.has("version") && schemaObject.get("version").isJsonPrimitive() ? schemaObject.get("version").getAsInt() : holder.spec.version();
             if (version > holder.spec.version()) {
@@ -320,7 +387,9 @@ implements ConfigQuery {
     public Map<String, Sourced<ConfigSchemaSpec>> schemas() {
         LinkedHashMap<String, Sourced<ConfigSchemaSpec>> result = new LinkedHashMap<String, Sourced<ConfigSchemaSpec>>();
         for (Map.Entry<String, SchemaHolder> entry : this.schemas.entrySet()) {
-            result.put(entry.getKey(), new Sourced<ConfigSchemaSpec>(entry.getValue().spec, entry.getValue().origin));
+            if (active(entry.getKey())) {
+                result.put(entry.getKey(), new Sourced<ConfigSchemaSpec>(entry.getValue().spec, entry.getValue().origin));
+            }
         }
         return Collections.unmodifiableMap(result);
     }

@@ -10,6 +10,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import com.genecore.foundation.extension.ContributionRegistry;
+import com.genecore.foundation.extension.ExtensionRegistry;
+
 /**
  * Deterministic combination strategies. The default combiner implements the documented
  * OVERRIDE/UNIQUE/ADD/MULTIPLY/MAX/MIN semantics with no implicit fallback: requests outside a
@@ -20,17 +23,55 @@ public final class EffectCombinerRegistry {
 
     private static final Map<String, EffectCombiner> COMBINERS = new LinkedHashMap<>();
     private static final Set<String> EXTENSION_IDS = new LinkedHashSet<>();
+    private static final Map<String, String> CONTRIBUTIONS = new LinkedHashMap<>();
+    private static final Map<String, String> OWNERS = new LinkedHashMap<>();
     private static volatile boolean frozen = false;
     private static volatile long version = 1L;
 
     static {
         COMBINERS.put(DEFAULT_ID, EffectCombinerRegistry::combineNumeric);
+        ContributionRegistry.registerCleanupHook(EffectCombinerRegistry::removeExtension);
+        ContributionRegistry.registerChangeListener(EffectCombinerRegistry::bumpVersion);
     }
 
     private EffectCombinerRegistry() {
     }
 
+    private static synchronized void bumpVersion() {
+        version++;
+    }
+
+    private static boolean active(String id) {
+        String contribution = CONTRIBUTIONS.get(id);
+        if (contribution != null && !contribution.isEmpty()) {
+            return ContributionRegistry.isActive(contribution);
+        }
+        String extension = OWNERS.get(id);
+        return extension == null || extension.isEmpty() || ExtensionRegistry.isActive(extension);
+    }
+
+    public static synchronized void removeExtension(String extensionId) {
+        boolean changed = false;
+        for (String id : new ArrayList<>(EXTENSION_IDS)) {
+            if (extensionId.equals(OWNERS.get(id))) {
+                COMBINERS.remove(id);
+                EXTENSION_IDS.remove(id);
+                CONTRIBUTIONS.remove(id);
+                OWNERS.remove(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
+    }
+
     public static synchronized void registerExtension(String ownerNamespace, String combinerId, EffectCombiner combiner) {
+        registerExtension(ownerNamespace, "", "", combinerId, combiner);
+    }
+
+    public static synchronized void registerExtension(String ownerNamespace, String extensionId,
+            String contributionId, String combinerId, EffectCombiner combiner) {
         if (frozen) {
             throw new IllegalStateException("effect combiner registry is frozen");
         }
@@ -47,6 +88,12 @@ public final class EffectCombinerRegistry {
         }
         COMBINERS.put(id, combiner);
         EXTENSION_IDS.add(id);
+        if (extensionId != null && !extensionId.isBlank()) {
+            OWNERS.put(id, extensionId);
+        }
+        if (contributionId != null && !contributionId.isBlank()) {
+            CONTRIBUTIONS.put(id, contributionId);
+        }
         version++;
     }
 
@@ -54,11 +101,18 @@ public final class EffectCombinerRegistry {
         if (id == null || id.isBlank()) {
             return COMBINERS.get(DEFAULT_ID);
         }
-        return COMBINERS.get(id.trim().toLowerCase(Locale.ROOT));
+        String normalized = id.trim().toLowerCase(Locale.ROOT);
+        return active(normalized) ? COMBINERS.get(normalized) : null;
     }
 
     public static synchronized List<String> ids() {
-        return List.copyOf(COMBINERS.keySet());
+        ArrayList<String> result = new ArrayList<>();
+        for (String id : COMBINERS.keySet()) {
+            if (active(id)) {
+                result.add(id);
+            }
+        }
+        return List.copyOf(result);
     }
 
     public static synchronized long version() {
@@ -74,6 +128,8 @@ public final class EffectCombinerRegistry {
             COMBINERS.remove(id);
         }
         EXTENSION_IDS.clear();
+        CONTRIBUTIONS.clear();
+        OWNERS.clear();
         frozen = false;
         version++;
     }
@@ -81,19 +137,24 @@ public final class EffectCombinerRegistry {
     static final class Snapshot {
         private final Map<String, EffectCombiner> combiners;
         private final Set<String> extensionIds;
+        private final Map<String, String> contributions;
+        private final Map<String, String> owners;
         private final boolean frozen;
         private final long version;
 
-        private Snapshot(Map<String, EffectCombiner> combiners, Set<String> extensionIds, boolean frozen, long version) {
+        private Snapshot(Map<String, EffectCombiner> combiners, Set<String> extensionIds,
+                Map<String, String> contributions, Map<String, String> owners, boolean frozen, long version) {
             this.combiners = new LinkedHashMap<>(combiners);
             this.extensionIds = new LinkedHashSet<>(extensionIds);
+            this.contributions = new LinkedHashMap<>(contributions);
+            this.owners = new LinkedHashMap<>(owners);
             this.frozen = frozen;
             this.version = version;
         }
     }
 
     static synchronized Snapshot snapshotState() {
-        return new Snapshot(COMBINERS, EXTENSION_IDS, frozen, version);
+        return new Snapshot(COMBINERS, EXTENSION_IDS, CONTRIBUTIONS, OWNERS, frozen, version);
     }
 
     static synchronized void restoreState(Snapshot snapshot) {
@@ -104,6 +165,10 @@ public final class EffectCombinerRegistry {
         COMBINERS.putAll(snapshot.combiners);
         EXTENSION_IDS.clear();
         EXTENSION_IDS.addAll(snapshot.extensionIds);
+        CONTRIBUTIONS.clear();
+        CONTRIBUTIONS.putAll(snapshot.contributions);
+        OWNERS.clear();
+        OWNERS.putAll(snapshot.owners);
         frozen = snapshot.frozen;
         version = snapshot.version;
     }

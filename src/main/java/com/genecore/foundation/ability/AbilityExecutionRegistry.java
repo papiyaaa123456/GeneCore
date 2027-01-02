@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import com.genecore.foundation.extension.ContributionRegistry;
 import com.genecore.foundation.phenotype.AbilitySpec;
 import com.genecore.foundation.phenotype.EffectExecutorRegistry;
 
@@ -37,7 +38,12 @@ public final class AbilityExecutionRegistry {
     }
 
     public record Binding(String abilityId, BindingKind kind, String executorId, AbilityExecutor executor,
-            int priority, long sequence, String owner, String reason) {
+            int priority, long sequence, String owner, String reason, String extensionId,
+            String contributionId) {
+        public Binding(String abilityId, BindingKind kind, String executorId, AbilityExecutor executor,
+                int priority, long sequence, String owner, String reason) {
+            this(abilityId, kind, executorId, executor, priority, sequence, owner, reason, "", "");
+        }
     }
 
     public record ResolvedExecutor(ResolutionKind kind, String executorId, AbilityExecutor executor, String reason) {
@@ -49,6 +55,8 @@ public final class AbilityExecutionRegistry {
 
     private static final Map<String, AbilityExecutor> EXECUTORS = new LinkedHashMap<>();
     private static final Set<String> EXTENSION_EXECUTOR_IDS = new LinkedHashSet<>();
+    private static final Map<String, String> EXECUTOR_CONTRIBUTIONS = new LinkedHashMap<>();
+    private static final Map<String, String> EXECUTOR_EXTENSIONS = new LinkedHashMap<>();
     private static final Map<String, List<Binding>> BINDINGS = new LinkedHashMap<>();
     private static final Set<String> BINDING_ABILITY_IDS = new LinkedHashSet<>();
     private static long bindingSequence = 0L;
@@ -57,9 +65,61 @@ public final class AbilityExecutionRegistry {
 
     static {
         BuiltinAbilityExecutors.registerAll();
+        ContributionRegistry.registerCleanupHook(AbilityExecutionRegistry::removeExtension);
+        ContributionRegistry.registerChangeListener(AbilityExecutionRegistry::bumpVersion);
     }
 
     private AbilityExecutionRegistry() {
+    }
+
+    private static synchronized void bumpVersion() {
+        version++;
+    }
+
+    private static boolean executorActive(String executorId) {
+        String normalized = executorId == null ? "" : executorId.trim().toLowerCase(Locale.ROOT);
+        String contribution = EXECUTOR_CONTRIBUTIONS.get(normalized);
+        return contribution == null || contribution.isEmpty() || ContributionRegistry.isActive(contribution);
+    }
+
+    private static boolean bindingActive(Binding binding) {
+        if (binding == null) {
+            return false;
+        }
+        if (!binding.contributionId().isEmpty()) {
+            return ContributionRegistry.isActive(binding.contributionId());
+        }
+        return binding.extensionId().isEmpty()
+                || com.genecore.foundation.extension.ExtensionRegistry.isActive(binding.extensionId());
+    }
+
+    /** Physical cleanup for uninstall: removes executors and bindings owned by the extension. */
+    public static synchronized void removeExtension(String extensionId) {
+        if (extensionId == null || extensionId.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        ArrayList<String> executorIds = new ArrayList<>();
+        for (Map.Entry<String, String> entry : EXECUTOR_EXTENSIONS.entrySet()) {
+            if (extensionId.equals(entry.getValue())) {
+                executorIds.add(entry.getKey());
+            }
+        }
+        for (String id : executorIds) {
+            EXECUTORS.remove(id);
+            EXTENSION_EXECUTOR_IDS.remove(id);
+            EXECUTOR_CONTRIBUTIONS.remove(id);
+            EXECUTOR_EXTENSIONS.remove(id);
+            changed = true;
+        }
+        for (List<Binding> list : BINDINGS.values()) {
+            if (list.removeIf(binding -> extensionId.equals(binding.extensionId()))) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            version++;
+        }
     }
 
     public static String normalizeExecutorId(String ownerNamespace, String executorId) {
@@ -97,6 +157,12 @@ public final class AbilityExecutionRegistry {
 
     public static synchronized String registerExtensionExecutor(String ownerNamespace, String executorId,
             AbilityExecutor executor) {
+        return registerExtensionExecutor(ownerNamespace, "", "", executorId, executor);
+    }
+
+    /** Stage 04 tracked executor registration bound to a contribution ledger row. */
+    public static synchronized String registerExtensionExecutor(String ownerNamespace, String extensionId,
+            String contributionId, String executorId, AbilityExecutor executor) {
         if (frozen) {
             throw new IllegalStateException("ability executor registry is frozen");
         }
@@ -109,12 +175,26 @@ public final class AbilityExecutionRegistry {
         }
         EXECUTORS.put(id, executor);
         EXTENSION_EXECUTOR_IDS.add(id);
+        if (extensionId != null && !extensionId.isBlank()) {
+            EXECUTOR_EXTENSIONS.put(id, extensionId);
+        }
+        if (contributionId != null && !contributionId.isBlank()) {
+            EXECUTOR_CONTRIBUTIONS.put(id, contributionId);
+        }
         version++;
         return id;
     }
 
     public static synchronized Binding registerExtensionBinding(String ownerNamespace, String abilityId,
             BindingKind kind, int priority, String executorId, AbilityExecutor executor, String reason) {
+        return registerExtensionBinding(ownerNamespace, abilityId, kind, priority, executorId, executor,
+                reason, "", "");
+    }
+
+    /** Stage 04 tracked ability override binding bound to a contribution ledger row. */
+    public static synchronized Binding registerExtensionBinding(String ownerNamespace, String abilityId,
+            BindingKind kind, int priority, String executorId, AbilityExecutor executor, String reason,
+            String extensionId, String contributionId) {
         if (frozen) {
             throw new IllegalStateException("ability executor registry is frozen");
         }
@@ -131,7 +211,8 @@ public final class AbilityExecutionRegistry {
         }
         Binding binding = new Binding(id, kind == null ? BindingKind.REPLACE : kind, normalizedExecutor, executor,
                 priority, ++bindingSequence, ownerNamespace == null ? "" : ownerNamespace,
-                reason == null ? "" : reason);
+                reason == null ? "" : reason, extensionId == null ? "" : extensionId,
+                contributionId == null ? "" : contributionId);
         BINDINGS.computeIfAbsent(id, ignored -> new ArrayList<>()).add(binding);
         BINDING_ABILITY_IDS.add(id);
         version++;
@@ -179,6 +260,9 @@ public final class AbilityExecutionRegistry {
         }
         Binding best = null;
         for (Binding binding : list) {
+            if (!bindingActive(binding)) {
+                continue;
+            }
             if (best == null || binding.priority() > best.priority()
                     || binding.priority() == best.priority() && binding.sequence() > best.sequence()) {
                 best = binding;
@@ -230,21 +314,39 @@ public final class AbilityExecutionRegistry {
     }
 
     public static synchronized boolean contains(String executorId) {
-        return executorId != null && EXECUTORS.containsKey(executorId.trim().toLowerCase(Locale.ROOT));
+        if (executorId == null) {
+            return false;
+        }
+        String normalized = executorId.trim().toLowerCase(Locale.ROOT);
+        return EXECUTORS.containsKey(normalized) && executorActive(normalized);
     }
 
     public static synchronized AbilityExecutor get(String executorId) {
-        return executorId == null ? null : EXECUTORS.get(executorId.trim().toLowerCase(Locale.ROOT));
+        if (executorId == null) {
+            return null;
+        }
+        String normalized = executorId.trim().toLowerCase(Locale.ROOT);
+        return executorActive(normalized) ? EXECUTORS.get(normalized) : null;
     }
 
     public static synchronized Collection<String> executorIds() {
-        return Collections.unmodifiableList(new ArrayList<>(EXECUTORS.keySet()));
+        ArrayList<String> result = new ArrayList<>();
+        for (String id : EXECUTORS.keySet()) {
+            if (executorActive(id)) {
+                result.add(id);
+            }
+        }
+        return Collections.unmodifiableList(result);
     }
 
     public static synchronized List<Binding> allBindings() {
         List<Binding> result = new ArrayList<>();
         for (List<Binding> list : BINDINGS.values()) {
-            result.addAll(list);
+            for (Binding binding : list) {
+                if (bindingActive(binding)) {
+                    result.add(binding);
+                }
+            }
         }
         return Collections.unmodifiableList(result);
     }
@@ -262,6 +364,8 @@ public final class AbilityExecutionRegistry {
             EXECUTORS.remove(id);
         }
         EXTENSION_EXECUTOR_IDS.clear();
+        EXECUTOR_CONTRIBUTIONS.clear();
+        EXECUTOR_EXTENSIONS.clear();
         BINDINGS.clear();
         BINDING_ABILITY_IDS.clear();
         bindingSequence = 0L;
@@ -280,6 +384,8 @@ public final class AbilityExecutionRegistry {
     public static final class Snapshot {
         private final Map<String, AbilityExecutor> executors;
         private final Set<String> extensionExecutorIds;
+        private final Map<String, String> executorContributions;
+        private final Map<String, String> executorExtensions;
         private final Map<String, List<Binding>> bindings;
         private final Set<String> bindingAbilityIds;
         private final long sequence;
@@ -287,10 +393,13 @@ public final class AbilityExecutionRegistry {
         private final long version;
 
         private Snapshot(Map<String, AbilityExecutor> executors, Set<String> extensionExecutorIds,
+                Map<String, String> executorContributions, Map<String, String> executorExtensions,
                 Map<String, List<Binding>> bindings, Set<String> bindingAbilityIds, long sequence,
                 boolean frozen, long version) {
             this.executors = new LinkedHashMap<>(executors);
             this.extensionExecutorIds = new LinkedHashSet<>(extensionExecutorIds);
+            this.executorContributions = new LinkedHashMap<>(executorContributions);
+            this.executorExtensions = new LinkedHashMap<>(executorExtensions);
             this.bindings = new LinkedHashMap<>();
             for (Map.Entry<String, List<Binding>> entry : bindings.entrySet()) {
                 this.bindings.put(entry.getKey(), new ArrayList<>(entry.getValue()));
@@ -303,8 +412,8 @@ public final class AbilityExecutionRegistry {
     }
 
     public static synchronized Snapshot snapshotState() {
-        return new Snapshot(EXECUTORS, EXTENSION_EXECUTOR_IDS, BINDINGS, BINDING_ABILITY_IDS,
-                bindingSequence, frozen, version);
+        return new Snapshot(EXECUTORS, EXTENSION_EXECUTOR_IDS, EXECUTOR_CONTRIBUTIONS,
+                EXECUTOR_EXTENSIONS, BINDINGS, BINDING_ABILITY_IDS, bindingSequence, frozen, version);
     }
 
     public static synchronized void restoreState(Snapshot snapshot) {
@@ -315,6 +424,10 @@ public final class AbilityExecutionRegistry {
         EXECUTORS.putAll(snapshot.executors);
         EXTENSION_EXECUTOR_IDS.clear();
         EXTENSION_EXECUTOR_IDS.addAll(snapshot.extensionExecutorIds);
+        EXECUTOR_CONTRIBUTIONS.clear();
+        EXECUTOR_CONTRIBUTIONS.putAll(snapshot.executorContributions);
+        EXECUTOR_EXTENSIONS.clear();
+        EXECUTOR_EXTENSIONS.putAll(snapshot.executorExtensions);
         BINDINGS.clear();
         for (Map.Entry<String, List<Binding>> entry : snapshot.bindings.entrySet()) {
             BINDINGS.put(entry.getKey(), new ArrayList<>(entry.getValue()));

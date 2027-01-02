@@ -124,6 +124,51 @@ public final class GeneCoreApi {
         return changed;
     }
 
+    /** Stage 04: dependency-aware toggle returning the affected extension ids and failure code. */
+    public static com.genecore.foundation.extension.ExtensionRegistry.DependencyChangeResult
+            changeExtensionEnabled(String extensionId, boolean enabled,
+                    com.genecore.foundation.extension.ExtensionRegistry.DependencyPolicy policy) {
+        return com.genecore.foundation.extension.ExtensionRegistry.setEnabled(extensionId, enabled, policy);
+    }
+
+    /** Stage 04: strict uninstall by default; cascade=true also removes dependent extensions. */
+    public static boolean uninstallExtension(String extensionId, boolean cascade) {
+        return com.genecore.foundation.extension.ExtensionRegistry.uninstall(extensionId, cascade);
+    }
+
+    /** Stage 04: all ledger-tracked contributions with source, state and policy metadata. */
+    public static List<com.genecore.foundation.extension.ContributionRegistry.Contribution> extensionContributions() {
+        return com.genecore.foundation.extension.ContributionRegistry.all();
+    }
+
+    /** Stage 04: contributions owned by one extension. */
+    public static List<com.genecore.foundation.extension.ContributionRegistry.Contribution>
+            extensionContributions(String extensionId) {
+        return com.genecore.foundation.extension.ContributionRegistry.byExtension(extensionId);
+    }
+
+    /** Stage 04: lookup one contribution by id. */
+    public static com.genecore.foundation.extension.ContributionRegistry.Contribution
+            extensionContribution(String contributionId) {
+        return com.genecore.foundation.extension.ContributionRegistry.get(contributionId);
+    }
+
+    /** Stage 04: manual contribution toggle; owning extension state still gates activation. */
+    public static boolean setContributionEnabled(String contributionId, boolean enabled) {
+        return com.genecore.foundation.extension.ContributionRegistry.setEnabled(contributionId, enabled);
+    }
+
+    /** Stage 04: equal-priority competing active contributions for diagnostics. */
+    public static List<com.genecore.foundation.extension.ContributionRegistry.ContributionConflict>
+            contributionConflicts() {
+        return com.genecore.foundation.extension.ContributionRegistry.conflicts();
+    }
+
+    /** Stage 04: direct dependents of a declared extension. */
+    public static List<String> dependentExtensions(String extensionId) {
+        return com.genecore.foundation.extension.ExtensionRegistry.dependents(extensionId);
+    }
+
     /** Stage 03: extension lifecycle diagnostics (bounded). */
     public static List<Diagnostic> extensionDiagnostics() {
         return com.genecore.foundation.extension.ExtensionRegistry.diagnostics();

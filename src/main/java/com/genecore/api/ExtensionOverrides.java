@@ -134,4 +134,25 @@ public interface ExtensionOverrides {
     default boolean disableGene(ExtensionDescriptor descriptor, String geneId) {
         return false;
     }
+
+    // ------------------------------------------------------------------ Stage 04 contribution lifecycle
+
+    /**
+     * Registers a lifecycle-managed texture candidate owned by {@code descriptor}. All candidates
+     * are retained; resolution filters extensions that are disabled/uninstalled and picks the
+     * highest-priority active candidate.
+     */
+    default boolean texture(ExtensionDescriptor descriptor, TextureTarget target, String targetKey,
+            String replacementKey, int priority) {
+        return false;
+    }
+
+    /**
+     * Registers a lifecycle-managed description candidate owned by {@code descriptor}. Disabling
+     * the extension restores the next highest-priority active description.
+     */
+    default boolean description(ExtensionDescriptor descriptor, String translationKey, String text,
+            int priority) {
+        return false;
+    }
 }

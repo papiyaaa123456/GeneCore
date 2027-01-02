@@ -36,6 +36,7 @@ import com.genecore.extension.Sourced;
 import com.genecore.foundation.core.GeneCategory;
 import com.genecore.foundation.core.GeneEffect;
 import com.genecore.foundation.core.ProductionCapability;
+import com.genecore.foundation.extension.ContributionRegistry;
 import com.genecore.foundation.gene.GeneDefinition;
 import com.genecore.foundation.gene.GeneMetadata;
 import com.genecore.foundation.gene.GeneRegistry;
@@ -72,6 +73,11 @@ public final class ExtensionPlatform {
     private boolean coreBootstrapped;
 
     private ExtensionPlatform() {
+        ContributionRegistry.registerCleanupHook(extensionId -> {
+            this.registries.removeExtension(extensionId);
+            this.dataRuntime.removeExtension(extensionId);
+            this.configRegistry.removeExtension(extensionId);
+        });
     }
 
     public static ExtensionPlatform getInstance() {
@@ -285,12 +291,25 @@ public final class ExtensionPlatform {
         com.genecore.foundation.adaptation.SpeciesAdapterRegistry.Snapshot speciesAdapterBaseline =
                 com.genecore.foundation.adaptation.SpeciesAdapterRegistry.snapshotState();
         PhenotypeRegistries.Snapshot phenotypeBaseline = PhenotypeRegistries.snapshotState();
+        ContributionRegistry.Snapshot contributionBaseline = ContributionRegistry.snapshotState();
         boolean committed = false;
         int commitRounds = 0;
         try {
             while (!committed && commitRounds++ < 64) {
                 ArrayList<String> roundFailed = new ArrayList<String>();
                 for (AddonSession session : new ArrayList<AddonSession>(candidate.values())) {
+                    try {
+                        session.prepareExtensionBindings();
+                        session.commitDescriptors();
+                    }
+                    catch (Throwable throwable) {
+                        this.diagnostics.error("EXTENSION_DESCRIPTOR_COMMIT_EXCEPTION",
+                                session.namespace(), throwable.toString());
+                        markCommitFailed(roundFailed, session.namespace());
+                    }
+                }
+                for (AddonSession session : new ArrayList<AddonSession>(candidate.values())) {
+                    if (roundFailed.contains(session.namespace())) continue;
                     this.commitSessionGenes(session, roundFailed);
                 }
                 for (AddonSession session : new ArrayList<AddonSession>(candidate.values())) {
@@ -343,7 +362,7 @@ public final class ExtensionPlatform {
                 // Full rollback to the pre-commit baseline, reject only the failing session(s), then
                 // retry the remaining addons from a clean state so earlier commits never leak.
                 this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
-                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline);
+                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline, contributionBaseline);
                 for (String failedId : roundFailed) {
                     rejected.add(failedId);
                     candidate.remove(failedId);
@@ -356,7 +375,7 @@ public final class ExtensionPlatform {
             committed = false;
             try {
                 this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
-                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline);
+                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline, contributionBaseline);
             }
             catch (Throwable rollbackError) {
                 this.diagnostics.error("ROLLBACK_FAILED", "platform", rollbackError.getClass().getSimpleName() + ": " + rollbackError.getMessage());
@@ -370,7 +389,7 @@ public final class ExtensionPlatform {
         if (!committed) {
             try {
                 this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
-                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline);
+                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline, contributionBaseline);
             }
             catch (Throwable rollbackError) {
                 this.diagnostics.error("ROLLBACK_FAILED", "platform", rollbackError.getClass().getSimpleName() + ": " + rollbackError.getMessage());
@@ -463,7 +482,8 @@ public final class ExtensionPlatform {
             ConfigRegistry.Snapshot configBaseline, OverrideRegistry.Snapshot overrideBaseline,
             com.genecore.foundation.extension.ExtensionRegistry.Snapshot extensionBaseline,
             com.genecore.foundation.adaptation.SpeciesAdapterRegistry.Snapshot speciesAdapterBaseline,
-            PhenotypeRegistries.Snapshot phenotypeBaseline) {
+            PhenotypeRegistries.Snapshot phenotypeBaseline,
+            ContributionRegistry.Snapshot contributionBaseline) {
         GeneRegistry.restoreState(geneBaseline);
         this.registries.restoreState(registriesBaseline);
         this.dataRuntime.restoreState(dataBaseline);
@@ -472,24 +492,34 @@ public final class ExtensionPlatform {
         com.genecore.foundation.extension.ExtensionRegistry.restoreState(extensionBaseline);
         com.genecore.foundation.adaptation.SpeciesAdapterRegistry.restoreState(speciesAdapterBaseline);
         PhenotypeRegistries.restoreState(phenotypeBaseline);
+        ContributionRegistry.restoreState(contributionBaseline);
         PhenotypeResolver.clearCache();
     }
 
     /** Phase 1 of a commit: gene categories and authoritative gene definitions. */
     private void commitSessionGenes(AddonSession session, java.util.List<String> failed) {
         try {
+            String extensionId = session.extensionIdFor("gene");
             for (GeneCategorySpec category : session.geneCategories.values()) {
-                if (!this.registries.putGeneCategory(category, session.origin(), null)) {
+                String cid = ContributionRegistry.register(extensionId, session.namespace(), "gene",
+                        "gene_category", category.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putGeneCategory(category, session.origin(), null, extensionId, cid)) {
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "gene category id already registered: " + category.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
             for (Map.Entry<String, GeneSpec> entry : session.genes.entrySet()) {
                 GeneDefinition definition = ExtensionPlatform.toGeneDefinition(entry.getValue());
-                if (!GeneRegistry.registerExternal(definition)) {
+                String cid = ContributionRegistry.register(extensionId, session.namespace(), "gene",
+                        "gene_definition", entry.getKey(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!GeneRegistry.registerExternalContribution(definition, session.origin().id(),
+                        extensionId, cid, 0)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("GENE_CONFLICT", session.namespace(), "gene id conflicts with an existing definition: " + entry.getKey());
                     markCommitFailed(failed, session.namespace());
-                } else if (!this.registries.putGene(entry.getValue(), session.origin(), null)) {
+                } else if (!this.registries.putGene(entry.getValue(), session.origin(), null, extensionId, cid)) {
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "gene content id already registered: " + entry.getKey());
                     markCommitFailed(failed, session.namespace());
                 }
@@ -504,15 +534,21 @@ public final class ExtensionPlatform {
     /** Phase 2: additive gene-effect contributions. */
     private void commitSessionContributions(AddonSession session, java.util.List<String> failed) {
         try {
+            String extensionId = session.extensionIdFor("gene");
             ArrayList<GeneEffectContribution> contributions = new ArrayList<GeneEffectContribution>(session.contributions.values());
             contributions.sort(Comparator.comparing(GeneEffectContribution::id));
             for (GeneEffectContribution contribution : contributions) {
                 GeneEffect effect = GeneEffect.of(contribution.kind(), contribution.target(), contribution.amount(), contribution.note());
-                if (!GeneRegistry.addEffectsAdditive(contribution.targetGeneId(), List.of(effect))) {
+                String cid = ContributionRegistry.register(extensionId, session.namespace(), "gene",
+                        "gene_effect", contribution.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!GeneRegistry.addEffectsContribution(contribution.targetGeneId(), List.of(effect),
+                        session.origin().id(), extensionId, cid, 0)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("GENE_EFFECT_TARGET_MISSING", session.namespace(), "contribution " + contribution.id() + " targets unknown gene " + contribution.targetGeneId());
                     markCommitFailed(failed, session.namespace());
                 }
-                if (!this.registries.putContribution(contribution, session.origin(), null)) {
+                if (!this.registries.putContribution(contribution, session.origin(), null, extensionId, cid)) {
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "gene effect id already registered: " + contribution.id());
                     markCommitFailed(failed, session.namespace());
                 }
@@ -527,77 +563,137 @@ public final class ExtensionPlatform {
     /** Phase 3: additive content registries, config schemas and data types. */
     private void commitSessionContent(AddonSession session, java.util.List<String> failed) {
         try {
+            String speciesExt = session.extensionIdFor("species");
             for (SpeciesSpec value : session.species.values()) {
-                if (!this.registries.putSpecies(value, session.origin(), null)) {
+                String cid = ContributionRegistry.register(speciesExt, session.namespace(), "species",
+                        "species_definition", value.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putSpecies(value, session.origin(), null, speciesExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "species id already registered: " + value.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String organExt = session.extensionIdFor("organ");
             for (OrganSpec value : session.organs.values()) {
-                if (!this.registries.putOrgan(value, session.origin(), null)) {
+                String cid = ContributionRegistry.register(organExt, session.namespace(), "organ",
+                        "organ_definition", value.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putOrgan(value, session.origin(), null, organExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "organ id already registered: " + value.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String dataExt = session.extensionIdFor("data");
             for (ExtensionDataType<?> dataType : session.dataTypes.values()) {
-                if (!this.dataRuntime.register(dataType, session.origin(), null)) {
+                String cid = ContributionRegistry.register(dataExt, session.namespace(), "data",
+                        "data_type", dataType.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.dataRuntime.register(dataType, session.origin(), null, dataExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DATA_TYPE_COMMIT_FAILED", session.namespace(), dataType.id());
                     markCommitFailed(failed, session.namespace());
-                } else if (!this.registries.putDataType(dataType, session.origin(), null)) {
+                } else if (!this.registries.putDataType(dataType, session.origin(), null, dataExt, cid)) {
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "data type id already registered: " + dataType.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String behaviorExt = session.extensionIdFor("behavior");
             for (BehaviorSpec value : session.behaviors.values()) {
-                if (!this.registries.putBehavior(value, session.origin(), null)) {
+                String cid = ContributionRegistry.register(behaviorExt, session.namespace(), "behavior",
+                        "behavior_definition", value.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putBehavior(value, session.origin(), null, behaviorExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "behavior id already registered: " + value.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String inheritanceExt = session.extensionIdFor("inheritance");
             for (InheritanceRuleSpec value : session.inheritanceRules.values()) {
-                if (!this.registries.putInheritanceRule(value, session.origin(), null)) {
+                String cid = ContributionRegistry.register(inheritanceExt, session.namespace(), "inheritance",
+                        "inheritance_rule", value.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putInheritanceRule(value, session.origin(), null, inheritanceExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "inheritance rule id already registered: " + value.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String machineExt = session.extensionIdFor("machine");
             for (MachineSpec value : session.machines.values()) {
-                if (!this.registries.putMachine(value, session.origin(), null)) {
+                String cid = ContributionRegistry.register(machineExt, session.namespace(), "machine",
+                        "machine_definition", value.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putMachine(value, session.origin(), null, machineExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "machine id already registered: " + value.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String recipeExt = session.extensionIdFor("recipe");
             for (ProcessingRecipeSpec value : session.recipes.values()) {
-                if (!this.registries.putRecipe(value, session.origin(), null)) {
+                String cid = ContributionRegistry.register(recipeExt, session.namespace(), "recipe",
+                        "processing_recipe", value.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putRecipe(value, session.origin(), null, recipeExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "recipe id already registered: " + value.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String guideExt = session.extensionIdFor("guide");
             for (GuideChapterSpec value : session.guideChapters.values()) {
-                if (!this.registries.putGuideChapter(value, session.origin(), null)) {
+                String cid = ContributionRegistry.register(guideExt, session.namespace(), "guide",
+                        "guide_chapter", value.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putGuideChapter(value, session.origin(), null, guideExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "guide chapter id already registered: " + value.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String worldgenExt = session.extensionIdFor("worldgen");
             for (WorldgenSpec value : session.worldgen.values()) {
-                if (!this.registries.putWorldgen(value, session.origin(), null)) {
+                String cid = ContributionRegistry.register(worldgenExt, session.namespace(), "worldgen",
+                        "worldgen_definition", value.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putWorldgen(value, session.origin(), null, worldgenExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "worldgen id already registered: " + value.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String scriptExt = session.extensionIdFor("script");
             for (ScriptExtensionSpec value : session.scripts.values()) {
-                if (!this.registries.putScript(value, session.origin(), null)) {
+                String cid = ContributionRegistry.register(scriptExt, session.namespace(), "script",
+                        "script_extension", value.id(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putScript(value, session.origin(), null, scriptExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "script id already registered: " + value.id());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String tagExt = session.extensionIdFor("tag");
             for (Map.Entry<String, Set<String>> entry : session.tags.entrySet()) {
-                if (!this.registries.putTag(entry.getKey(), entry.getValue(), session.origin(), null)) {
+                String cid = ContributionRegistry.register(tagExt, session.namespace(), "tag",
+                        "content_tag", entry.getKey(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.registries.putTag(entry.getKey(), entry.getValue(), session.origin(), null, tagExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     this.diagnostics.error("DUPLICATE_ID", session.namespace(), "tag already registered: " + entry.getKey());
                     markCommitFailed(failed, session.namespace());
                 }
             }
+            String configExt = session.extensionIdFor("config");
             for (ConfigSchemaSpec schema : session.configSchemas.values()) {
-                if (!this.configRegistry.register(schema, session.origin(), true, null)) {
+                String cid = ContributionRegistry.register(configExt, session.namespace(), "config",
+                        "config_schema", schema.schemaId(), 0,
+                        com.genecore.api.ExtensionReplacementPolicy.ALLOW);
+                if (!this.configRegistry.register(schema, session.origin(), true, null, configExt, cid)) {
+                    ContributionRegistry.uninstallContribution(cid);
                     Diagnostic validation = this.diagnostics.forSource(session.namespace()).stream()
                             .filter(Diagnostic::isError).reduce((a, b) -> b).orElse(null);
                     if (validation == null) {
@@ -836,6 +932,7 @@ public final class ExtensionPlatform {
         com.genecore.foundation.adaptation.SpeciesAdapterRegistry.reset();
         GeneRegistry.resetExtensions();
         PhenotypeRegistries.resetExtensionsForTesting();
+        ContributionRegistry.reset();
         PhenotypeResolver.clearCache();
         this.frozen = false;
         this.coreBootstrapped = false;

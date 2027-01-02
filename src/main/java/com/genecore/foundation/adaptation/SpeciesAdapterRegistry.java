@@ -3,6 +3,7 @@ package com.genecore.foundation.adaptation;
 import com.genecore.api.ExtensionDescriptor;
 import com.genecore.api.SpeciesAdapterSpec;
 import com.genecore.foundation.ability.SpeciesAbilityAdapterSpec;
+import com.genecore.foundation.extension.ContributionRegistry;
 import com.genecore.foundation.extension.ExtensionRegistry;
 import com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec;
 import java.util.ArrayList;
@@ -21,13 +22,49 @@ import java.util.Set;
  * declarations merge deterministically (priority desc, extensionId asc).
  */
 public final class SpeciesAdapterRegistry {
-    public record Entry(ExtensionDescriptor descriptor, SpeciesAdapterSpec spec) {
+    public record Entry(ExtensionDescriptor descriptor, SpeciesAdapterSpec spec, String contributionId) {
+        public Entry(ExtensionDescriptor descriptor, SpeciesAdapterSpec spec) {
+            this(descriptor, spec, "");
+        }
     }
 
     private static final Map<String, List<Entry>> ENTRIES = new LinkedHashMap<>();
     private static volatile long version = 1L;
 
+    static {
+        ContributionRegistry.registerCleanupHook(SpeciesAdapterRegistry::removeExtension);
+        ContributionRegistry.registerChangeListener(SpeciesAdapterRegistry::bumpVersion);
+    }
+
     private SpeciesAdapterRegistry() {
+    }
+
+    private static synchronized void bumpVersion() {
+        version++;
+    }
+
+    private static boolean entryActive(Entry entry) {
+        if (!entry.contributionId().isEmpty()) {
+            return ContributionRegistry.isActive(entry.contributionId());
+        }
+        return ExtensionRegistry.isActive(entry.descriptor().extensionId());
+    }
+
+    public static synchronized void removeExtension(String extensionId) {
+        boolean changed = false;
+        for (java.util.Iterator<Map.Entry<String, List<Entry>>> iterator = ENTRIES.entrySet().iterator();
+                iterator.hasNext();) {
+            Map.Entry<String, List<Entry>> mapEntry = iterator.next();
+            if (mapEntry.getValue().removeIf(entry -> extensionId.equals(entry.descriptor().extensionId()))) {
+                changed = true;
+            }
+            if (mapEntry.getValue().isEmpty()) {
+                iterator.remove();
+            }
+        }
+        if (changed) {
+            version++;
+        }
     }
 
     private static final Comparator<Entry> ORDER = Comparator
@@ -49,9 +86,14 @@ public final class SpeciesAdapterRegistry {
         if (!ExtensionRegistry.isActive(descriptor.extensionId())) {
             return false;
         }
+        String contributionId = ContributionRegistry.register(descriptor, "species_adapter",
+                "species_adapter", spec.entityTypeId(), descriptor.priority());
+        if (contributionId.isEmpty()) {
+            return false;
+        }
         List<Entry> list = ENTRIES.computeIfAbsent(spec.entityTypeId(), ignored -> new ArrayList<>());
         list.removeIf(existing -> existing.descriptor().extensionId().equals(descriptor.extensionId()));
-        list.add(new Entry(descriptor, spec));
+        list.add(new Entry(descriptor, spec, contributionId));
         list.sort(ORDER);
         version++;
         return true;
@@ -64,7 +106,7 @@ public final class SpeciesAdapterRegistry {
         }
         List<Entry> active = new ArrayList<>();
         for (Entry entry : list) {
-            if (ExtensionRegistry.isActive(entry.descriptor().extensionId())) {
+            if (entryActive(entry)) {
                 active.add(entry);
             }
         }
@@ -133,7 +175,7 @@ public final class SpeciesAdapterRegistry {
         List<Entry> out = new ArrayList<>();
         for (List<Entry> list : ENTRIES.values()) {
             for (Entry entry : list) {
-                if (ExtensionRegistry.isActive(entry.descriptor().extensionId())) {
+                if (entryActive(entry)) {
                     out.add(entry);
                 }
             }

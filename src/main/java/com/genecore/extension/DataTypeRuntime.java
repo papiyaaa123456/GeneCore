@@ -6,6 +6,8 @@ import com.genecore.api.Diagnostic;
 import com.genecore.api.ExtensionDataType;
 import com.genecore.api.ValidationResult;
 import com.genecore.extension.Sourced;
+import com.genecore.foundation.extension.ContributionRegistry;
+import com.genecore.foundation.extension.ExtensionRegistry;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
@@ -20,8 +22,15 @@ implements DataService {
     private final Map<String, Entry> types = new LinkedHashMap<String, Entry>();
     private final Map<String, Map<String, Object>> values = new LinkedHashMap<String, Map<String, Object>>();
     private final List<String> importErrors = new ArrayList<String>();
+    private final Map<String, String> contributions = new LinkedHashMap<>();
+    private final Map<String, String> extensions = new LinkedHashMap<>();
 
     public boolean register(ExtensionDataType<?> type, ContentOrigin origin, List<Diagnostic> out) {
+        return register(type, origin, out, "", "");
+    }
+
+    public boolean register(ExtensionDataType<?> type, ContentOrigin origin, List<Diagnostic> out,
+            String extensionId, String contributionId) {
         if (type == null || type.id() == null || type.id().isBlank()) {
             if (out != null) {
                 out.add(Diagnostic.error("INVALID_DATA_TYPE", origin == null ? "data" : origin.id(), "data type is null or blank"));
@@ -42,13 +51,47 @@ implements DataService {
         }
         this.types.put(type.id(), new Entry(type, origin == null ? ContentOrigin.coreOrigin() : origin));
         this.values.put(type.id(), new LinkedHashMap());
+        if (extensionId != null && !extensionId.isBlank()) {
+            this.extensions.put(type.id(), extensionId);
+        }
+        if (contributionId != null && !contributionId.isBlank()) {
+            this.contributions.put(type.id(), contributionId);
+        }
         return true;
+    }
+
+    private boolean active(String typeId) {
+        String contribution = this.contributions.get(typeId);
+        if (contribution != null && !contribution.isEmpty()) {
+            return ContributionRegistry.isActive(contribution);
+        }
+        String extension = this.extensions.get(typeId);
+        return extension == null || extension.isEmpty() || ExtensionRegistry.isActive(extension);
+    }
+
+    public boolean removeExtension(String extensionId) {
+        if (extensionId == null || extensionId.isEmpty()) {
+            return false;
+        }
+        boolean changed = false;
+        for (String id : new ArrayList<>(this.types.keySet())) {
+            if (extensionId.equals(this.extensions.get(id))) {
+                this.types.remove(id);
+                this.values.remove(id);
+                this.contributions.remove(id);
+                this.extensions.remove(id);
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     public void clear() {
         this.types.clear();
         this.values.clear();
         this.importErrors.clear();
+        this.contributions.clear();
+        this.extensions.clear();
     }
 
     /** Package-private snapshot used by {@link ExtensionPlatform} to roll back a failed commit batch. */
@@ -56,36 +99,44 @@ implements DataService {
         final Map<String, Entry> types;
         final Map<String, Map<String, Object>> values;
         final List<String> importErrors;
+        final Map<String, String> contributions;
+        final Map<String, String> extensions;
 
-        Snapshot(Map<String, Entry> types, Map<String, Map<String, Object>> values, List<String> importErrors) {
+        Snapshot(Map<String, Entry> types, Map<String, Map<String, Object>> values, List<String> importErrors,
+                Map<String, String> contributions, Map<String, String> extensions) {
             this.types = new LinkedHashMap<>(types);
             this.values = new LinkedHashMap<>();
             for (Map.Entry<String, Map<String, Object>> entry : values.entrySet()) {
                 this.values.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
             }
             this.importErrors = new ArrayList<>(importErrors);
+            this.contributions = new LinkedHashMap<>(contributions);
+            this.extensions = new LinkedHashMap<>(extensions);
         }
     }
 
     Snapshot snapshotState() {
-        return new Snapshot(this.types, this.values, this.importErrors);
+        return new Snapshot(this.types, this.values, this.importErrors, this.contributions, this.extensions);
     }
 
     void restoreState(Snapshot snapshot) {
         if (snapshot == null) {
             return;
         }
-        this.types.clear();
+        this.clear();
         this.types.putAll(snapshot.types);
-        this.values.clear();
         for (Map.Entry<String, Map<String, Object>> entry : snapshot.values.entrySet()) {
             this.values.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
         }
-        this.importErrors.clear();
         this.importErrors.addAll(snapshot.importErrors);
+        this.contributions.putAll(snapshot.contributions);
+        this.extensions.putAll(snapshot.extensions);
     }
 
     private ExtensionDataType<?> lookup(String typeId) {
+        if (!active(typeId)) {
+            return null;
+        }
         Entry entry = this.types.get(typeId);
         return entry == null ? null : entry.type;
     }
@@ -120,6 +171,9 @@ implements DataService {
     @Override
     @SuppressWarnings("unchecked")
     public <T> Optional<T> get(String typeId, String key) {
+        if (!active(typeId)) {
+            return Optional.empty();
+        }
         Map<String, Object> map = this.values.get(typeId);
         if (map == null || key == null) {
             return Optional.empty();
@@ -138,12 +192,18 @@ implements DataService {
 
     @Override
     public boolean remove(String typeId, String key) {
+        if (!active(typeId)) {
+            return false;
+        }
         Map<String, Object> map = this.values.get(typeId);
         return map != null && map.remove(key) != null;
     }
 
     @Override
     public List<String> keys(String typeId) {
+        if (!active(typeId)) {
+            return List.of();
+        }
         Map<String, Object> map = this.values.get(typeId);
         return map == null ? List.of() : Collections.unmodifiableList(new ArrayList<String>(map.keySet()));
     }
@@ -157,6 +217,9 @@ implements DataService {
     public JsonObject exportData() {
         JsonObject root = new JsonObject();
         for (Map.Entry<String, Entry> typeEntry : this.types.entrySet()) {
+            if (!active(typeEntry.getKey())) {
+                continue;
+            }
             Map<String, Object> map = this.values.get(typeEntry.getKey());
             if (map == null || map.isEmpty()) continue;
             JsonObject typeObject = new JsonObject();
@@ -192,7 +255,7 @@ implements DataService {
         for (Map.Entry<String, JsonElement> typeEntry : data.entrySet()) {
             String typeId = typeEntry.getKey();
             Entry entry = this.types.get(typeId);
-            if (entry == null || !typeEntry.getValue().isJsonObject()) {
+            if (entry == null || !active(typeId) || !typeEntry.getValue().isJsonObject()) {
                 ++skipped;
                 this.importErrors.add("unknown data type: " + typeId);
                 continue;
@@ -267,7 +330,9 @@ implements DataService {
     public Map<String, Sourced<ExtensionDataType<?>>> dataTypes() {
         LinkedHashMap<String, Sourced<ExtensionDataType<?>>> result = new LinkedHashMap<String, Sourced<ExtensionDataType<?>>>();
         for (Map.Entry<String, Entry> entry : this.types.entrySet()) {
-            result.put(entry.getKey(), new Sourced<ExtensionDataType<?>>(entry.getValue().type, entry.getValue().origin));
+            if (active(entry.getKey())) {
+                result.put(entry.getKey(), new Sourced<ExtensionDataType<?>>(entry.getValue().type, entry.getValue().origin));
+            }
         }
         return Collections.unmodifiableMap(result);
     }

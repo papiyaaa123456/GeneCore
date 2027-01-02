@@ -3,47 +3,102 @@ package com.genecore.foundation.gene;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.genecore.api.GenePatch;
 import com.genecore.foundation.core.GeneCategory;
 import com.genecore.foundation.core.GeneEffect;
+import com.genecore.foundation.core.ProductionCapability;
 import com.genecore.foundation.expression.ExpressionCache;
+import com.genecore.foundation.extension.ContributionRegistry;
+import com.genecore.foundation.phenotype.PhenotypeCache;
 
 /**
- * Single authoritative gene definition registry.
+ * Single authoritative gene definition registry with Stage 04 layered contributions.
  *
- * <p>{@code GeneCatalog} installs itself only as the bootstrapper that registers the built-in
- * definitions once; after bootstrap {@code GeneCatalog} is a thin facade over this registry.
- * External addon genes are namespaced and isolated from the core snapshot. Once frozen the
- * registry rejects further writes until {@link #resetExtensions()} is called.</p>
+ * <p>Core and external base definitions are immutable baselines. Addon replacements, patches,
+ * disable flags and additive effects are stored as independently tracked layers bound to a
+ * {@link ContributionRegistry} contribution. The effective definition is recomputed from baseline
+ * plus active layers, so disabling or uninstalling one extension only removes its own layer and
+ * never erases another addon's modification. Every effective state change bumps {@link #version()}
+ * and clears expression and phenotype caches, including {@link #enableGene(String)} and
+ * {@link #resetExtensions()}.</p>
  */
 public final class GeneRegistry {
+    private static final Map<String, GeneDefinition> BASE_DEFINITIONS = new LinkedHashMap<>();
     private static final Map<String, GeneDefinition> DEFINITIONS = new LinkedHashMap<>();
     private static final Map<String, GeneDefinition> CORE_BASELINE = new LinkedHashMap<>();
-    /** Stage 22: ids registered by addons; removed again by {@link #resetExtensions()}. */
     private static final Set<String> EXTERNAL_IDS = new LinkedHashSet<>();
-    /** Stage 03: runtime-disabled gene ids (kept in the snapshot, invisible to all lookups). */
     private static final Set<String> DISABLED_IDS = new LinkedHashSet<>();
-    /** Stage 03: last extension owner that replaced or disabled a gene (diagnostics/source tracking). */
     private static final Map<String, String> GENE_OWNERS = new LinkedHashMap<>();
-    // volatile: bootstrap state is read by worker/server threads without taking the registry lock
+
+    private static final Map<String, String> EXTERNAL_CONTRIBUTIONS = new LinkedHashMap<>();
+    private static final Map<String, String> EXTERNAL_EXTENSIONS = new LinkedHashMap<>();
+    private static final Map<String, String> EXTERNAL_OWNERS = new LinkedHashMap<>();
+    private static final List<Layer> LAYERS = new ArrayList<>();
+
+    private static long layerSequence = 0L;
     private static volatile Runnable bootstrapper;
     private static volatile boolean bootstrapping;
     private static volatile boolean bootstrapped;
     private static volatile boolean frozen;
     private static volatile long version = 1L;
 
+    static {
+        ContributionRegistry.registerCleanupHook(GeneRegistry::removeExtension);
+        ContributionRegistry.registerChangeListener(GeneRegistry::refreshFromContributions);
+    }
+
+    private enum LayerKind {
+        REPLACE,
+        PATCH,
+        DISABLE
+    }
+
+    private static final class Layer {
+        private final long sequence;
+        private final String geneId;
+        private final String owner;
+        private final String extensionId;
+        private final String contributionId;
+        private final int priority;
+        private final LayerKind kind;
+        private final GeneDefinition replacement;
+        private final GenePatch patch;
+
+        private Layer(long sequence, String geneId, String owner, String extensionId,
+                String contributionId, int priority, LayerKind kind, GeneDefinition replacement,
+                GenePatch patch) {
+            this.sequence = sequence;
+            this.geneId = geneId;
+            this.owner = owner == null ? "" : owner;
+            this.extensionId = extensionId == null ? "" : extensionId;
+            this.contributionId = contributionId == null ? "" : contributionId;
+            this.priority = priority;
+            this.kind = kind;
+            this.replacement = replacement;
+            this.patch = patch;
+        }
+
+        private boolean active() {
+            if (!contributionId.isEmpty()) {
+                return ContributionRegistry.isActive(contributionId);
+            }
+            if (!extensionId.isEmpty()) {
+                return com.genecore.foundation.extension.ExtensionRegistry.isActive(extensionId);
+            }
+            return true;
+        }
+    }
+
     private GeneRegistry() {
     }
 
-    /**
-     * Registers the supplier of the built-in gene library. Called once by {@code GeneCatalog}'s
-     * static initializer (dependency inversion: the pure foundation never imports legacy code).
-     */
     public static synchronized void setBootstrapper(Runnable bootstrap) {
         if (bootstrapper == null) {
             bootstrapper = bootstrap;
@@ -54,10 +109,6 @@ public final class GeneRegistry {
         return bootstrapped;
     }
 
-    /**
-     * Runs the bootstrapper exactly once without holding the registry lock during bootstrapping
-     * (the bootstrapper may re-enter {@link #register(GeneDefinition)} while loading classes).
-     */
     private static void ensureBootstrapped() {
         Runnable step;
         synchronized (GeneRegistry.class) {
@@ -79,11 +130,14 @@ public final class GeneRegistry {
                 if (CORE_BASELINE.isEmpty()) {
                     CORE_BASELINE.putAll(DEFINITIONS);
                 }
+                BASE_DEFINITIONS.putAll(CORE_BASELINE);
+                DEFINITIONS.clear();
+                DEFINITIONS.putAll(BASE_DEFINITIONS);
             }
         }
     }
 
-    /** Registers (or replaces, keeping registration order) a core gene definition. */
+    /** Registers (or replaces during bootstrap) a core gene definition. */
     public static synchronized void register(GeneDefinition definition) {
         if (definition == null || definition.id().isEmpty()) {
             return;
@@ -91,45 +145,66 @@ public final class GeneRegistry {
         if (frozen && !bootstrapping) {
             throw new IllegalStateException("gene registry is frozen; cannot register " + definition.id());
         }
-        GeneDefinition previous = DEFINITIONS.put(definition.id(), definition);
+        GeneDefinition previous = BASE_DEFINITIONS.put(definition.id(), definition);
+        if (bootstrapping) {
+            DEFINITIONS.put(definition.id(), definition);
+        } else {
+            recompute();
+        }
         if (!definition.equals(previous)) {
             touch();
         }
     }
 
-    /**
-     * Stage 22: registers an addon-owned gene definition. External ids keep their namespace and may
-     * never shadow a core or previously registered definition. Returns false on conflict or when
-     * the registry is frozen.
-     */
+    /** Registers an unowned external base gene (legacy direct API, always active). */
     public static synchronized boolean registerExternal(GeneDefinition definition) {
+        return registerExternalContribution(definition, "external", "", "", 0);
+    }
+
+    /**
+     * Registers an addon-owned base gene tied to one ledger contribution. Disabling or uninstalling
+     * the owning extension hides/removes the base gene and leaves all other genes untouched.
+     */
+    public static synchronized boolean registerExternalContribution(GeneDefinition definition,
+            String owner, String extensionId, String contributionId, int priority) {
         ensureBootstrapped();
         if (frozen || definition == null || definition.id().isEmpty() || definition.id().indexOf(':') < 0) {
             return false;
         }
-        if (definition.id().startsWith("genecore:") || DEFINITIONS.containsKey(definition.id())) {
+        if (definition.id().startsWith("genecore:") || BASE_DEFINITIONS.containsKey(definition.id())) {
             return false;
         }
-        DEFINITIONS.put(definition.id(), definition);
+        BASE_DEFINITIONS.put(definition.id(), definition);
         EXTERNAL_IDS.add(definition.id());
+        if (owner != null && !owner.isBlank()) {
+            EXTERNAL_OWNERS.put(definition.id(), owner);
+        }
+        if (extensionId != null && !extensionId.isBlank()) {
+            EXTERNAL_EXTENSIONS.put(definition.id(), extensionId);
+        }
+        if (contributionId != null && !contributionId.isBlank()) {
+            EXTERNAL_CONTRIBUTIONS.put(definition.id(), contributionId);
+        }
+        recompute();
         touch();
         return true;
     }
 
-    /**
-     * Stage 03: replaces an existing gene definition in place. Core genes are protected unless
-     * the caller passes {@code allowCore=true} (reserved for validated extension descriptors).
-     * Returns false for unknown ids, core protection violations, writes while frozen, or a
-     * definition whose id does not match {@code geneId}.
-     */
+    /** Stage 03 compatible direct replace; creates a reversible legacy layer. */
     public static synchronized boolean replaceDefinition(String geneId, GeneDefinition definition,
             String owner, boolean allowCore) {
+        return replaceDefinition(geneId, definition, owner, allowCore, "", "", 0);
+    }
+
+    /** Stage 04 ledger-bound replace; reversible independently of other layers. */
+    public static synchronized boolean replaceDefinition(String geneId, GeneDefinition definition,
+            String owner, boolean allowCore, String extensionId, String contributionId, int priority) {
         ensureBootstrapped();
         if (frozen || definition == null) {
             return false;
         }
         String normalized = normalize(geneId);
-        if (normalized.isEmpty() || !DEFINITIONS.containsKey(normalized)
+        if (normalized.isEmpty() || !BASE_DEFINITIONS.containsKey(normalized)
                 || !definition.id().equals(normalized)) {
             return false;
         }
@@ -139,26 +214,32 @@ public final class GeneRegistry {
         if (owner == null || owner.isBlank() || owner.equals("genecore") || owner.equals("minecraft")) {
             return false;
         }
-        DEFINITIONS.put(normalized, definition);
-        GENE_OWNERS.put(normalized, owner);
+        long seq = ++layerSequence;
+        LAYERS.add(new Layer(seq, normalized, owner, extensionId, contributionId, priority,
+                LayerKind.REPLACE, definition, null));
+        recompute();
         touch();
         return true;
     }
 
-    /**
-     * Stage 03: declarative patch of an existing definition. Returns false when the target is
-     * missing, frozen, protected, or when the patch would create a conflict with a missing gene or
-     * empty id. The updated definition is written to the same authoritative registry entry.
-     */
-    public static synchronized boolean patchDefinition(String geneId,
-            com.genecore.api.GenePatch patch, String owner, boolean allowCore) {
+    /** Stage 03 compatible direct patch; creates a reversible legacy layer. */
+    public static synchronized boolean patchDefinition(String geneId, GenePatch patch, String owner,
+            boolean allowCore) {
+        return patchDefinition(geneId, patch, owner, allowCore, "", "", 0);
+    }
+
+    /** Stage 04 ledger-bound patch; reversible independently of other layers. */
+    public static synchronized boolean patchDefinition(String geneId, GenePatch patch, String owner,
+            boolean allowCore, String extensionId, String contributionId, int priority) {
         ensureBootstrapped();
         if (frozen || patch == null) {
             return false;
         }
         String normalized = normalize(geneId);
-        GeneDefinition old = DEFINITIONS.get(normalized);
-        if (old == null || !old.id().equals(normalized)) {
+        if (normalized.isEmpty() || !BASE_DEFINITIONS.containsKey(normalized)) {
+            return false;
+        }
+        if (!patch.geneId().isEmpty() && !normalize(patch.geneId()).equals(normalized)) {
             return false;
         }
         if (CORE_BASELINE.containsKey(normalized) && !allowCore) {
@@ -167,6 +248,220 @@ public final class GeneRegistry {
         if (owner == null || owner.isBlank() || owner.equals("genecore") || owner.equals("minecraft")) {
             return false;
         }
+        long seq = ++layerSequence;
+        LAYERS.add(new Layer(seq, normalized, owner, extensionId, contributionId, priority,
+                LayerKind.PATCH, null, patch));
+        recompute();
+        touch();
+        return true;
+    }
+
+    /** Stage 03 compatible direct disable; creates a reversible disable layer. */
+    public static synchronized boolean disableGene(String geneId, String owner) {
+        return disableGene(geneId, owner, "", "", 0);
+    }
+
+    /** Stage 04 ledger-bound disable; reversible independently of other layers. */
+    public static synchronized boolean disableGene(String geneId, String owner, String extensionId,
+            String contributionId, int priority) {
+        ensureBootstrapped();
+        if (frozen || owner == null || owner.isBlank() || owner.equals("genecore")
+                || owner.equals("minecraft")) {
+            return false;
+        }
+        String normalized = normalize(geneId);
+        if (normalized.isEmpty() || !BASE_DEFINITIONS.containsKey(normalized)) {
+            return false;
+        }
+        if (isDisabled(normalized)) {
+            return false;
+        }
+        long seq = ++layerSequence;
+        LAYERS.add(new Layer(seq, normalized, owner, extensionId, contributionId, priority,
+                LayerKind.DISABLE, null, null));
+        recompute();
+        touch();
+        return true;
+    }
+
+    /**
+     * Removes all disable layers for a gene and recomputes the effective definition. This method
+     * explicitly bumps the registry version and clears expression and phenotype caches.
+     */
+    public static synchronized boolean enableGene(String geneId) {
+        ensureBootstrapped();
+        if (frozen) {
+            return false;
+        }
+        String normalized = normalize(geneId);
+        boolean removed = LAYERS.removeIf(layer -> layer.geneId.equals(normalized)
+                && layer.kind == LayerKind.DISABLE);
+        if (!removed) {
+            return false;
+        }
+        recompute();
+        touch();
+        return true;
+    }
+
+    public static synchronized boolean isDisabled(String geneId) {
+        return DISABLED_IDS.contains(normalize(geneId));
+    }
+
+    public static synchronized String ownerOf(String geneId) {
+        return GENE_OWNERS.get(normalize(geneId));
+    }
+
+    public static synchronized boolean isCoreGene(String geneId) {
+        ensureBootstrapped();
+        return CORE_BASELINE.containsKey(normalize(geneId));
+    }
+
+    /** Legacy additive effect API; recorded as a reversible legacy patch layer. */
+    public static synchronized boolean addEffectsAdditive(String geneId, List<GeneEffect> extra) {
+        return addEffectsLayer(geneId, extra, "direct", "", "", 0);
+    }
+
+    /** Stage 04 ledger-bound additive effect contribution. */
+    public static synchronized boolean addEffectsContribution(String geneId, List<GeneEffect> extra,
+            String owner, String extensionId, String contributionId, int priority) {
+        return addEffectsLayer(geneId, extra, owner, extensionId, contributionId, priority);
+    }
+
+    private static boolean addEffectsLayer(String geneId, List<GeneEffect> extra, String owner,
+            String extensionId, String contributionId, int priority) {
+        ensureBootstrapped();
+        if (frozen) {
+            return false;
+        }
+        String normalized = normalize(geneId);
+        if (!BASE_DEFINITIONS.containsKey(normalized) || isDisabled(normalized)) {
+            return false;
+        }
+        if (extra == null || extra.isEmpty()) {
+            return true;
+        }
+        GenePatch.Builder builder = GenePatch.builder(normalized);
+        boolean added = false;
+        for (GeneEffect effect : extra) {
+            if (effect != null) {
+                builder.addEffect(effect.kind().name(), effect.target(), effect.amount(), effect.note());
+                added = true;
+            }
+        }
+        if (!added) {
+            return true;
+        }
+        long seq = ++layerSequence;
+        LAYERS.add(new Layer(seq, normalized, owner == null || owner.isBlank() ? "direct" : owner,
+                extensionId, contributionId, priority, LayerKind.PATCH, null, builder.build()));
+        recompute();
+        touch();
+        return true;
+    }
+
+    private static boolean isExternalBaseActive(String geneId) {
+        if (!EXTERNAL_IDS.contains(geneId)) {
+            return true;
+        }
+        String contribution = EXTERNAL_CONTRIBUTIONS.get(geneId);
+        if (contribution != null && !contribution.isEmpty()) {
+            return ContributionRegistry.isActive(contribution);
+        }
+        String extension = EXTERNAL_EXTENSIONS.get(geneId);
+        if (extension != null && !extension.isEmpty()) {
+            return com.genecore.foundation.extension.ExtensionRegistry.isActive(extension);
+        }
+        return true;
+    }
+
+    private static final Comparator<Layer> REPLACE_ORDER = Comparator
+            .comparingInt((Layer l) -> l.priority).reversed()
+            .thenComparing(l -> l.extensionId)
+            .thenComparingLong(l -> l.sequence);
+
+    private static final Comparator<Layer> PATCH_ORDER = Comparator
+            .comparingInt((Layer l) -> l.priority)
+            .thenComparing(l -> l.extensionId)
+            .thenComparingLong(l -> l.sequence);
+
+    private static void recompute() {
+        Map<String, List<Layer>> byGene = new LinkedHashMap<>();
+        for (Layer layer : LAYERS) {
+            if (layer.active()) {
+                byGene.computeIfAbsent(layer.geneId, ignored -> new ArrayList<>()).add(layer);
+            }
+        }
+        Map<String, GeneDefinition> next = new LinkedHashMap<>();
+        Set<String> disabled = new LinkedHashSet<>();
+        Map<String, String> owners = new LinkedHashMap<>();
+        Set<String> knownBaseIds = new LinkedHashSet<>(BASE_DEFINITIONS.keySet());
+        for (Map.Entry<String, GeneDefinition> baseEntry : BASE_DEFINITIONS.entrySet()) {
+            String id = baseEntry.getKey();
+            if (!isExternalBaseActive(id)) {
+                continue;
+            }
+            GeneDefinition current = baseEntry.getValue();
+            List<Layer> activeLayers = byGene.getOrDefault(id, List.of());
+            Layer bestReplace = null;
+            for (Layer layer : activeLayers) {
+                if (layer.kind == LayerKind.REPLACE
+                        && (bestReplace == null || REPLACE_ORDER.compare(layer, bestReplace) < 0)) {
+                    bestReplace = layer;
+                }
+            }
+            if (bestReplace != null && bestReplace.replacement != null) {
+                current = bestReplace.replacement;
+            }
+            List<Layer> patches = new ArrayList<>();
+            Layer lastDisable = null;
+            for (Layer layer : activeLayers) {
+                if (layer.kind == LayerKind.PATCH) {
+                    patches.add(layer);
+                } else if (layer.kind == LayerKind.DISABLE) {
+                    if (lastDisable == null || layer.sequence > lastDisable.sequence) {
+                        lastDisable = layer;
+                    }
+                }
+            }
+            patches.sort(PATCH_ORDER);
+            String lastOwner = null;
+            if (bestReplace != null) {
+                lastOwner = bestReplace.owner;
+            }
+            String externalOwner = EXTERNAL_OWNERS.get(id);
+            if (lastOwner == null && externalOwner != null) {
+                lastOwner = externalOwner;
+            }
+            for (Layer patchLayer : patches) {
+                if (patchLayer.patch != null) {
+                    current = applyPatch(current, patchLayer.patch, knownBaseIds);
+                    if (!patchLayer.owner.isEmpty()) {
+                        lastOwner = patchLayer.owner;
+                    }
+                }
+            }
+            if (lastDisable != null) {
+                disabled.add(id);
+                if (!lastDisable.owner.isEmpty()) {
+                    lastOwner = lastDisable.owner;
+                }
+            }
+            next.put(id, current);
+            if (lastOwner != null) {
+                owners.put(id, lastOwner);
+            }
+        }
+        DEFINITIONS.clear();
+        DEFINITIONS.putAll(next);
+        DISABLED_IDS.clear();
+        DISABLED_IDS.addAll(disabled);
+        GENE_OWNERS.clear();
+        GENE_OWNERS.putAll(owners);
+    }
+
+    private static GeneDefinition applyPatch(GeneDefinition old, GenePatch patch, Set<String> knownIds) {
+        String normalized = old.id();
         GeneCategory category = patch.category() == null ? old.category()
                 : GeneCategory.fromLegacyName(patch.category());
         String source = patch.sourceSpecies() == null ? old.sourceSpecies() : patch.sourceSpecies();
@@ -184,7 +479,7 @@ public final class GeneRegistry {
                 continue;
             }
             String normalizedConflict = normalize(conflict);
-            if (!normalizedConflict.equals(normalized) && DEFINITIONS.containsKey(normalizedConflict)) {
+            if (!normalizedConflict.equals(normalized) && knownIds.contains(normalizedConflict)) {
                 conflicts.add(normalizedConflict);
             }
         }
@@ -208,109 +503,70 @@ public final class GeneRegistry {
                 traits.add(trait);
             }
         }
-        List<com.genecore.foundation.core.ProductionCapability> production =
-                new ArrayList<>(metadata.production());
+        List<ProductionCapability> production = new ArrayList<>(metadata.production());
         for (com.genecore.api.GeneSpec.ProductionSpec spec : patch.addProduction()) {
-            production.add(new com.genecore.foundation.core.ProductionCapability(spec.id(), normalized,
-                    spec.proteinId(), spec.outputItemId(), spec.outputCount(), spec.cycleTicks(),
-                    spec.nutrientCost(), spec.environmentRequirementId()));
+            production.add(new ProductionCapability(spec.id(), normalized, spec.proteinId(),
+                    spec.outputItemId(), spec.outputCount(), spec.cycleTicks(), spec.nutrientCost(),
+                    spec.environmentRequirementId()));
         }
-        GeneMetadata updated = new GeneMetadata(metadata.mutationCandidate(), effects, traits, production,
-                metadata.environment());
-        GeneDefinition replacement = new GeneDefinition(normalized, source, category, compatible, conflicts,
-                bandSize, bandColor, mutationOnly, updated);
-        DEFINITIONS.put(normalized, replacement);
-        GENE_OWNERS.put(normalized, owner);
-        touch();
-        return true;
+        GeneMetadata updated = new GeneMetadata(metadata.mutationCandidate(), effects, traits,
+                production, metadata.environment());
+        return new GeneDefinition(normalized, source, category, compatible, conflicts, bandSize,
+                bandColor, mutationOnly, updated);
     }
 
-    /** Stage 03: hides a gene from lookups/expression/mutation without deleting its definition. */
-    public static synchronized boolean disableGene(String geneId, String owner) {
-        ensureBootstrapped();
-        if (frozen || owner == null || owner.isBlank() || owner.equals("genecore")
-                || owner.equals("minecraft")) {
-            return false;
+    /** Physical cleanup called by {@link ContributionRegistry#purgeExtension(String)}. */
+    public static synchronized void removeExtension(String extensionId) {
+        if (extensionId == null || extensionId.isEmpty()) {
+            return;
         }
-        String normalized = normalize(geneId);
-        if (normalized.isEmpty() || !DEFINITIONS.containsKey(normalized)) {
-            return false;
+        boolean changed = LAYERS.removeIf(layer -> layer.extensionId.equals(extensionId));
+        ArrayList<String> removedGenes = new ArrayList<>();
+        for (Map.Entry<String, String> entry : new ArrayList<>(EXTERNAL_EXTENSIONS.entrySet())) {
+            if (extensionId.equals(entry.getValue())) {
+                removedGenes.add(entry.getKey());
+            }
         }
-        if (!DISABLED_IDS.add(normalized)) {
-            return false;
+        for (String geneId : removedGenes) {
+            BASE_DEFINITIONS.remove(geneId);
+            EXTERNAL_IDS.remove(geneId);
+            EXTERNAL_CONTRIBUTIONS.remove(geneId);
+            EXTERNAL_EXTENSIONS.remove(geneId);
+            EXTERNAL_OWNERS.remove(geneId);
+            changed = true;
         }
-        GENE_OWNERS.put(normalized, owner);
-        touch();
-        return true;
+        if (changed) {
+            recompute();
+            touch();
+        }
     }
 
-    public static synchronized boolean enableGene(String geneId) {
-        ensureBootstrapped();
-        if (frozen) {
-            return false;
+    private static synchronized void refreshFromContributions() {
+        if (!bootstrapped) {
+            return;
         }
-        String normalized = normalize(geneId);
-        return DISABLED_IDS.remove(normalized);
-    }
-
-    public static synchronized boolean isDisabled(String geneId) {
-        return DISABLED_IDS.contains(normalize(geneId));
-    }
-
-    public static synchronized String ownerOf(String geneId) {
-        return GENE_OWNERS.get(normalize(geneId));
-    }
-
-    /** True when an external extension may replace/patch/disable this gene under allowCore. */
-    public static synchronized boolean isCoreGene(String geneId) {
-        ensureBootstrapped();
-        return CORE_BASELINE.containsKey(normalize(geneId));
-    }
-
-    /**
-     * Stage 22: appends extension effects to an existing gene. Core effects are always preserved and
-     * no existing effect is removed; addon contributions combine additively. Returns false when
-     * frozen or the gene does not exist.
-     */
-    public static synchronized boolean addEffectsAdditive(String geneId, List<GeneEffect> extra) {
-        ensureBootstrapped();
-        if (frozen) {
-            return false;
-        }
-        GeneDefinition definition = get(geneId);
-        if (definition == null) {
-            return false;
-        }
-        List<GeneEffect> merged = new ArrayList<>(definition.effects());
-        boolean changed = false;
-        if (extra != null) {
-            for (GeneEffect effect : extra) {
-                if (effect != null) {
-                    merged.add(effect);
-                    changed = true;
+        boolean sensitive = !EXTERNAL_EXTENSIONS.isEmpty() || !EXTERNAL_CONTRIBUTIONS.isEmpty();
+        if (!sensitive) {
+            for (Layer layer : LAYERS) {
+                if (!layer.contributionId.isEmpty() || !layer.extensionId.isEmpty()) {
+                    sensitive = true;
+                    break;
                 }
             }
         }
-        if (!changed) {
-            return true;
+        if (!sensitive) {
+            return;
         }
-        GeneMetadata old = definition.metadata();
-        GeneMetadata updated = new GeneMetadata(old.mutationCandidate(), merged,
-                old.appearanceTraits(), old.production(), old.environment());
-        GeneDefinition replacement = new GeneDefinition(definition.id(), definition.sourceSpecies(),
-                definition.category(), definition.compatibleSpecies(), definition.conflicts(),
-                definition.bandSize(), definition.bandColor(), definition.mutationOnly(), updated);
-        DEFINITIONS.put(definition.id(), replacement);
+        recompute();
         touch();
-        return true;
     }
 
     private static void touch() {
         version++;
         ExpressionCache.shared().clear();
+        PhenotypeCache.shared().clear();
     }
 
-    /** Immutable snapshot of core (non-addon) active gene definitions keyed by id. */
     public static synchronized Map<String, GeneDefinition> coreSnapshot() {
         ensureBootstrapped();
         Map<String, GeneDefinition> snapshot = new LinkedHashMap<>();
@@ -322,12 +578,18 @@ public final class GeneRegistry {
         return Collections.unmodifiableMap(snapshot);
     }
 
-    /** Stage 22: ids registered through {@link #registerExternal(GeneDefinition)}. */
+    /** Ids registered through external gene contribution APIs that are currently active. */
     public static synchronized List<String> externalIds() {
-        return List.copyOf(EXTERNAL_IDS);
+        ensureBootstrapped();
+        ArrayList<String> active = new ArrayList<>();
+        for (String id : EXTERNAL_IDS) {
+            if (isExternalBaseActive(id)) {
+                active.add(id);
+            }
+        }
+        return List.copyOf(active);
     }
 
-    /** Registry mutation version; participates in phenotype caches. */
     public static synchronized long version() {
         return version;
     }
@@ -336,21 +598,22 @@ public final class GeneRegistry {
         return frozen;
     }
 
-    /** Freezes the registry after addon commit; further writes are rejected until reset. */
     public static synchronized void freeze() {
         ensureBootstrapped();
         frozen = true;
     }
 
-    /** Testing/reload hook: clears external genes, restores core baseline and unfreezes. */
     public static synchronized void resetExtensions() {
         ensureBootstrapped();
-        Set<String> baselineIds = new LinkedHashSet<>(CORE_BASELINE.keySet());
-        DEFINITIONS.keySet().removeIf(id -> !baselineIds.contains(id));
-        for (Map.Entry<String, GeneDefinition> entry : CORE_BASELINE.entrySet()) {
-            DEFINITIONS.put(entry.getKey(), entry.getValue());
-        }
+        BASE_DEFINITIONS.clear();
+        BASE_DEFINITIONS.putAll(CORE_BASELINE);
+        DEFINITIONS.clear();
+        DEFINITIONS.putAll(CORE_BASELINE);
         EXTERNAL_IDS.clear();
+        EXTERNAL_CONTRIBUTIONS.clear();
+        EXTERNAL_EXTENSIONS.clear();
+        EXTERNAL_OWNERS.clear();
+        LAYERS.clear();
         DISABLED_IDS.clear();
         GENE_OWNERS.clear();
         frozen = false;
@@ -358,40 +621,71 @@ public final class GeneRegistry {
     }
 
     /** Atomic distinct snapshot of the full registry state used to roll back a failed addon commit. */
-    public record Snapshot(Map<String, GeneDefinition> definitions, Set<String> externalIds,
-            Set<String> disabledIds, Map<String, String> owners, long version, boolean frozen) {
+    public record Snapshot(Map<String, GeneDefinition> definitions,
+            Map<String, GeneDefinition> baseDefinitions,
+            Set<String> externalIds,
+            Set<String> disabledIds,
+            Map<String, String> owners,
+            List<Object> opaqueLayers,
+            Map<String, String> externalContributions,
+            Map<String, String> externalExtensions,
+            Map<String, String> externalOwners,
+            long version,
+            boolean frozen) {
         public Snapshot {
             definitions = Collections.unmodifiableMap(new LinkedHashMap<>(definitions));
+            baseDefinitions = Collections.unmodifiableMap(new LinkedHashMap<>(baseDefinitions));
             externalIds = Collections.unmodifiableSet(new LinkedHashSet<>(externalIds));
             disabledIds = Collections.unmodifiableSet(new LinkedHashSet<>(disabledIds));
             owners = Collections.unmodifiableMap(new LinkedHashMap<>(owners));
+            opaqueLayers = Collections.unmodifiableList(new ArrayList<>(opaqueLayers));
+            externalContributions = Collections.unmodifiableMap(new LinkedHashMap<>(externalContributions));
+            externalExtensions = Collections.unmodifiableMap(new LinkedHashMap<>(externalExtensions));
+            externalOwners = Collections.unmodifiableMap(new LinkedHashMap<>(externalOwners));
         }
     }
 
     public static synchronized Snapshot snapshotState() {
         ensureBootstrapped();
-        return new Snapshot(new LinkedHashMap<>(DEFINITIONS), new LinkedHashSet<>(EXTERNAL_IDS),
-                new LinkedHashSet<>(DISABLED_IDS), new LinkedHashMap<>(GENE_OWNERS), version, frozen);
+        return new Snapshot(new LinkedHashMap<>(DEFINITIONS), new LinkedHashMap<>(BASE_DEFINITIONS),
+                new LinkedHashSet<>(EXTERNAL_IDS), new LinkedHashSet<>(DISABLED_IDS),
+                new LinkedHashMap<>(GENE_OWNERS), new ArrayList<>(LAYERS),
+                new LinkedHashMap<>(EXTERNAL_CONTRIBUTIONS),
+                new LinkedHashMap<>(EXTERNAL_EXTENSIONS), new LinkedHashMap<>(EXTERNAL_OWNERS),
+                version, frozen);
     }
 
+    @SuppressWarnings("unchecked")
     public static synchronized void restoreState(Snapshot snapshot) {
         if (snapshot == null) {
             return;
         }
         DEFINITIONS.clear();
         DEFINITIONS.putAll(snapshot.definitions());
+        BASE_DEFINITIONS.clear();
+        BASE_DEFINITIONS.putAll(snapshot.baseDefinitions());
         EXTERNAL_IDS.clear();
         EXTERNAL_IDS.addAll(snapshot.externalIds());
         DISABLED_IDS.clear();
         DISABLED_IDS.addAll(snapshot.disabledIds());
         GENE_OWNERS.clear();
         GENE_OWNERS.putAll(snapshot.owners());
+        LAYERS.clear();
+        for (Object layer : snapshot.opaqueLayers()) {
+            LAYERS.add((Layer) layer);
+        }
+        EXTERNAL_CONTRIBUTIONS.clear();
+        EXTERNAL_CONTRIBUTIONS.putAll(snapshot.externalContributions());
+        EXTERNAL_EXTENSIONS.clear();
+        EXTERNAL_EXTENSIONS.putAll(snapshot.externalExtensions());
+        EXTERNAL_OWNERS.clear();
+        EXTERNAL_OWNERS.putAll(snapshot.externalOwners());
         version = snapshot.version();
         frozen = snapshot.frozen();
         ExpressionCache.shared().clear();
+        PhenotypeCache.shared().clear();
     }
 
-    /** Strips the {@code genecore:} namespace (null-safe). */
     public static String normalize(String id) {
         return GeneDefinition.normalize(id);
     }
@@ -469,7 +763,6 @@ public final class GeneRegistry {
         return Integer.MAX_VALUE;
     }
 
-    /** Mutation-only genes in registration order. */
     public static synchronized List<GeneDefinition> mutations() {
         ensureBootstrapped();
         List<GeneDefinition> result = new ArrayList<>();
@@ -481,7 +774,6 @@ public final class GeneRegistry {
         return Collections.unmodifiableList(result);
     }
 
-    /** All mutation-pool candidates (mutation-only genes plus flagged core / variant genes). */
     public static synchronized List<GeneDefinition> mutationPool() {
         ensureBootstrapped();
         List<GeneDefinition> result = new ArrayList<>();
@@ -493,7 +785,6 @@ public final class GeneRegistry {
         return Collections.unmodifiableList(result);
     }
 
-    /** Natural (non-mutation) genes whose source species matches the given entity type id. */
     public static synchronized List<GeneDefinition> naturalGenesOf(String speciesId) {
         ensureBootstrapped();
         List<GeneDefinition> result = new ArrayList<>();
@@ -507,7 +798,6 @@ public final class GeneRegistry {
         return Collections.unmodifiableList(result);
     }
 
-    /** Genes a species can host (empty compatibleSpecies = all species). */
     public static synchronized List<GeneDefinition> compatibleWith(String speciesId) {
         ensureBootstrapped();
         List<GeneDefinition> result = new ArrayList<>();
