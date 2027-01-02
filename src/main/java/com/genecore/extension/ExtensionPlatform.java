@@ -103,11 +103,39 @@ public final class ExtensionPlatform {
         return kind != null && EFFECT_KINDS.contains(kind.trim().toUpperCase(Locale.ROOT));
     }
 
+    /** Stage 03: finds an addon-registered species by its species id or entity type id. */
+    public java.util.Optional<SpeciesSpec> speciesSpecForEntity(String entityTypeId) {
+        if (entityTypeId == null || entityTypeId.isBlank()) {
+            return java.util.Optional.empty();
+        }
+        String id = entityTypeId.trim();
+        Sourced<SpeciesSpec> direct = this.registries.species().get(id);
+        if (direct != null) {
+            return java.util.Optional.of(direct.value());
+        }
+        for (Sourced<SpeciesSpec> sourced : this.registries.species().values()) {
+            if (id.equals(sourced.value().entityTypeId())) {
+                return java.util.Optional.of(sourced.value());
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
     public static boolean isSpeciesSupported(String speciesId) {
         if (speciesId == null || speciesId.isBlank()) {
             return false;
         }
-        return CORE_SPECIES.contains(speciesId.trim()) || ExtensionPlatform.INSTANCE.registries.hasSpecies(speciesId.trim());
+        String id = speciesId.trim();
+        if (CORE_SPECIES.contains(id) || ExtensionPlatform.INSTANCE.registries.hasSpecies(id)
+                || com.genecore.foundation.adaptation.SpeciesAdapterRegistry.isSupported(id)) {
+            return true;
+        }
+        for (Sourced<SpeciesSpec> sourced : ExtensionPlatform.INSTANCE.registries.species().values()) {
+            if (id.equals(sourced.value().entityTypeId())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public ExtensionDiagnostics diagnosticLog() {
@@ -252,6 +280,10 @@ public final class ExtensionPlatform {
         DataTypeRuntime.Snapshot dataBaseline = this.dataRuntime.snapshotState();
         ConfigRegistry.Snapshot configBaseline = this.configRegistry.snapshotState();
         OverrideRegistry.Snapshot overrideBaseline = OverrideRegistry.snapshotState();
+        com.genecore.foundation.extension.ExtensionRegistry.Snapshot extensionBaseline =
+                com.genecore.foundation.extension.ExtensionRegistry.snapshotState();
+        com.genecore.foundation.adaptation.SpeciesAdapterRegistry.Snapshot speciesAdapterBaseline =
+                com.genecore.foundation.adaptation.SpeciesAdapterRegistry.snapshotState();
         PhenotypeRegistries.Snapshot phenotypeBaseline = PhenotypeRegistries.snapshotState();
         boolean committed = false;
         int commitRounds = 0;
@@ -311,7 +343,7 @@ public final class ExtensionPlatform {
                 // Full rollback to the pre-commit baseline, reject only the failing session(s), then
                 // retry the remaining addons from a clean state so earlier commits never leak.
                 this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
-                        overrideBaseline, phenotypeBaseline);
+                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline);
                 for (String failedId : roundFailed) {
                     rejected.add(failedId);
                     candidate.remove(failedId);
@@ -324,7 +356,7 @@ public final class ExtensionPlatform {
             committed = false;
             try {
                 this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
-                        overrideBaseline, phenotypeBaseline);
+                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline);
             }
             catch (Throwable rollbackError) {
                 this.diagnostics.error("ROLLBACK_FAILED", "platform", rollbackError.getClass().getSimpleName() + ": " + rollbackError.getMessage());
@@ -338,7 +370,7 @@ public final class ExtensionPlatform {
         if (!committed) {
             try {
                 this.rollbackCommit(geneBaseline, registriesBaseline, dataBaseline, configBaseline,
-                        overrideBaseline, phenotypeBaseline);
+                        overrideBaseline, extensionBaseline, speciesAdapterBaseline, phenotypeBaseline);
             }
             catch (Throwable rollbackError) {
                 this.diagnostics.error("ROLLBACK_FAILED", "platform", rollbackError.getClass().getSimpleName() + ": " + rollbackError.getMessage());
@@ -429,12 +461,16 @@ public final class ExtensionPlatform {
     private void rollbackCommit(GeneRegistry.Snapshot geneBaseline,
             ExtensionRegistries.Snapshot registriesBaseline, DataTypeRuntime.Snapshot dataBaseline,
             ConfigRegistry.Snapshot configBaseline, OverrideRegistry.Snapshot overrideBaseline,
+            com.genecore.foundation.extension.ExtensionRegistry.Snapshot extensionBaseline,
+            com.genecore.foundation.adaptation.SpeciesAdapterRegistry.Snapshot speciesAdapterBaseline,
             PhenotypeRegistries.Snapshot phenotypeBaseline) {
         GeneRegistry.restoreState(geneBaseline);
         this.registries.restoreState(registriesBaseline);
         this.dataRuntime.restoreState(dataBaseline);
         this.configRegistry.restoreState(configBaseline);
         OverrideRegistry.restoreState(overrideBaseline);
+        com.genecore.foundation.extension.ExtensionRegistry.restoreState(extensionBaseline);
+        com.genecore.foundation.adaptation.SpeciesAdapterRegistry.restoreState(speciesAdapterBaseline);
         PhenotypeRegistries.restoreState(phenotypeBaseline);
         PhenotypeResolver.clearCache();
     }
@@ -713,7 +749,7 @@ public final class ExtensionPlatform {
         return knownGenes.contains(normalized) || GeneRegistry.exists(normalized);
     }
 
-    private static GeneDefinition toGeneDefinition(GeneSpec spec) {
+    static GeneDefinition toGeneDefinition(GeneSpec spec) {
         GeneCategory category = GeneCategory.fromLegacyName(spec.category());
         ArrayList<GeneEffect> effects = new ArrayList<GeneEffect>();
         for (GeneSpec.EffectSpec effectSpec : spec.effects()) {
@@ -731,6 +767,11 @@ public final class ExtensionPlatform {
 
     public List<AddonInfo> addonInfos() {
         return Collections.unmodifiableList(new ArrayList<AddonInfo>(this.addonInfos.values()));
+    }
+
+    /** Stage 03: cheap guard used by the server tick router before allocating behavior state. */
+    public boolean hasBehaviors() {
+        return !this.registries.behaviors().isEmpty();
     }
 
     public int runBehaviors(String speciesId, Set<String> activeGenes, long gameTime, Map<String, Object> state) {
@@ -791,6 +832,8 @@ public final class ExtensionPlatform {
         this.configRegistry.clear();
         this.dataRuntime.clear();
         OverrideRegistry.clear();
+        com.genecore.foundation.extension.ExtensionRegistry.reset();
+        com.genecore.foundation.adaptation.SpeciesAdapterRegistry.reset();
         GeneRegistry.resetExtensions();
         PhenotypeRegistries.resetExtensionsForTesting();
         PhenotypeResolver.clearCache();

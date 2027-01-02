@@ -105,6 +105,40 @@ public final class GeneCoreApi {
         return com.genecore.foundation.ability.AbilityDiagnosticLog.entries();
     }
 
+    /** Stage 03: extension descriptors and lifecycle status. */
+    public static List<com.genecore.api.ExtensionStatus> extensionStatuses() {
+        return com.genecore.foundation.extension.ExtensionRegistry.all();
+    }
+
+    /** Stage 03: status of one declared extension, or null when unknown. */
+    public static com.genecore.api.ExtensionStatus extensionStatus(String extensionId) {
+        return com.genecore.foundation.extension.ExtensionRegistry.status(extensionId);
+    }
+
+    /** Stage 03: runtime-safe enable/disable toggle for a declared extension. */
+    public static boolean setExtensionEnabled(String extensionId, boolean enabled) {
+        boolean changed = com.genecore.foundation.extension.ExtensionRegistry.setEnabled(extensionId, enabled);
+        if (changed) {
+            com.genecore.extension.OverrideRegistry.notifyExtensionStateChanged();
+        }
+        return changed;
+    }
+
+    /** Stage 03: extension lifecycle diagnostics (bounded). */
+    public static List<Diagnostic> extensionDiagnostics() {
+        return com.genecore.foundation.extension.ExtensionRegistry.diagnostics();
+    }
+
+    /** Stage 03: deterministic conflict report for competing terminal mechanic claims. */
+    public static List<com.genecore.extension.OverrideRegistry.MechanicConflict> mechanicConflicts() {
+        return com.genecore.extension.OverrideRegistry.conflicts();
+    }
+
+    /** Stage 03: public gene-registry mutation hooks for diagnostics/tests. */
+    public static boolean geneIsPresent(String geneId) {
+        return com.genecore.foundation.gene.GeneRegistry.get(geneId) != null;
+    }
+
     /** Every mechanic hook point exposed by the host, for integration mod discovery/UI. */
     public static List<MechanicPoint> extensionPoints() {
         return List.of(MechanicPoint.values());

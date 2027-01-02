@@ -6,6 +6,8 @@ import javax.annotation.Nullable;
 
 import com.genecore.registry.ModAttachments;
 
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.entity.Entity;
@@ -28,7 +30,11 @@ public final class GrowthSystem {
     }
 
     public static boolean isSupportedSpecies(EntityType<?> type) {
-        return type == EntityType.CHICKEN || type == EntityType.COW || type == EntityType.SHEEP;
+        if (type == null) {
+            return false;
+        }
+        ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+        return key != null && isSupportedSpecies(key.toString());
     }
 
     public static boolean isSupportedEntity(Entity entity) {

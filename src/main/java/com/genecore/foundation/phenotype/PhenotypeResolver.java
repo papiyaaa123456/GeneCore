@@ -61,7 +61,8 @@ public final class PhenotypeResolver {
                 + com.genecore.foundation.ability.SpeciesAbilityAdapterRegistry.version();
         long traitVersion = AppearanceTraitRegistry.version();
         long adapterVersion = AppearanceAdapterRegistry.version();
-        long mechanicVersion = OverrideRegistry.mechanicVersion();
+        long mechanicVersion = OverrideRegistry.mechanicVersion() * 31L
+                + com.genecore.foundation.extension.ExtensionRegistry.version();
         PhenotypeCache.PhenotypeKey phenotypeKey = new PhenotypeCache.PhenotypeKey(
                 safeExpression.inputFingerprint(), activeFingerprint, safeInput.expressionVersion(),
                 safeInput.speciesId(), safeInput.growthStage(), safeInput.growthFactor(), safeInput.combinationId(),

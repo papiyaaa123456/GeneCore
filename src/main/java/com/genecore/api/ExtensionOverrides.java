@@ -82,4 +82,56 @@ public interface ExtensionOverrides {
     default void replaceMechanic(MechanicPoint point, String hookId, MechanicHook hook) {
         this.mechanic(point, hookId, 0, hook, true);
     }
+
+    // ------------------------------------------------------------------ Stage 03 rich extensions
+
+    /** Declares extension metadata (source, version, priority, dependencies/conflicts). */
+    default boolean declare(ExtensionDescriptor descriptor) {
+        return false;
+    }
+
+    /** Registers a typed mechanism control. The descriptor is auto-declared when needed. */
+    default boolean control(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
+            MechanicHook hook) {
+        return this.control(descriptor, point, mode, hook, null);
+    }
+
+    /**
+     * Registers a typed mechanism control with an optional fallback hook. Modes follow
+     * {@link ExtensionMode}: APPEND/MODIFY/REPLACE/TAKEOVER/CANCEL/DISABLE/FALLBACK.
+     */
+    default boolean control(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
+            MechanicHook hook, MechanicHook fallback) {
+        return false;
+    }
+
+    /** Registers a deterministic before/after wrapper for a mechanism point. */
+    default boolean wrap(ExtensionDescriptor descriptor, MechanicPoint point, MechanicWrapper wrapper) {
+        return false;
+    }
+
+    /** Runtime-safe enable/disable toggle for a declared extension (server authoritative). */
+    default boolean setEnabled(String extensionId, boolean enabled) {
+        return false;
+    }
+
+    /** Runtime status of every declared extension visible to this bus. */
+    default java.util.List<ExtensionStatus> extensionStatuses() {
+        return java.util.List.of();
+    }
+
+    /** Replaces an existing gene definition (including core genes when policy allows). */
+    default boolean replaceGene(ExtensionDescriptor descriptor, GeneSpec replacement) {
+        return false;
+    }
+
+    /** Patches an existing gene definition in the single authoritative registry. */
+    default boolean patchGene(ExtensionDescriptor descriptor, GenePatch patch) {
+        return false;
+    }
+
+    /** Disables a gene without deleting its definition. */
+    default boolean disableGene(ExtensionDescriptor descriptor, String geneId) {
+        return false;
+    }
 }

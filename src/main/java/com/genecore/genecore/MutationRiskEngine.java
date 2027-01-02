@@ -54,7 +54,19 @@ public final class MutationRiskEngine {
 
     /** Fixed chance for a given mutation source: 10% for the direct catalyst, 4% otherwise. */
     public static double chanceForSource(String source) {
-        return SOURCE_MUTATION_CATALYST.equals(source) ? MUTATION_CATALYST_CHANCE : BASE_MUTATION_CHANCE;
+        double base = SOURCE_MUTATION_CATALYST.equals(source) ? MUTATION_CATALYST_CHANCE : BASE_MUTATION_CHANCE;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("source", source == null ? "" : source);
+        data.put("baseChance", base);
+        MechanicOutcome outcome = ExtensionHooks.mechanic(MechanicPoint.MUTATION_CHANCE,
+                source == null ? "" : source, data, base);
+        if (outcome.cancelled()) {
+            return 0.0D;
+        }
+        if (outcome.value() instanceof Number number) {
+            return Math.max(0.0D, Math.min(1.0D, number.doubleValue()));
+        }
+        return base;
     }
 
     private static List<String> normalizeGenes(Collection<String> rawGenes) {

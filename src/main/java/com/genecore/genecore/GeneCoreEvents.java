@@ -47,6 +47,20 @@ public final class GeneCoreEvents {
         if (!profile.isEmpty()) {
             // ExpressionEngine.tick updates the profile tick counter and invokes AbilityExecutionSystem.tick.
             ExpressionEngine.tick(living, profile);
+            // Stage 03 behavior runtime: throttled (1 Hz) so event/passive extension behaviors have a
+            // real call site without a per-tick registry scan; zero cost when no behaviors exist.
+            if (living.tickCount % 20 == 0 && com.genecore.extension.ExtensionPlatform.getInstance().hasBehaviors()) {
+                String species = OriginalSpeciesData.speciesIdOf(living);
+                if (species != null) {
+                    Map<String, Object> behaviorState = new HashMap<>();
+                    behaviorState.put("entity", living);
+                    behaviorState.put("level", living.level());
+                    behaviorState.put("profile", profile);
+                    com.genecore.extension.ExtensionPlatform.getInstance().runBehaviors(species,
+                            new java.util.LinkedHashSet<>(profile.activeGeneIds()), living.level().getGameTime(),
+                            behaviorState);
+                }
+            }
         }
     }
 
@@ -90,11 +104,14 @@ public final class GeneCoreEvents {
             return;
         }
         GeneticProfile childProfile = ExpressionEngine.inherit(pa, pb, child);
-        if (childProfile.isEmpty()) {
-            return;
-        }
+        // Always attach the (possibly empty) inherited profile so extra-offspring abilities and
+        // clients observe a consistent genetic attachment; empty profiles behave as gene-less.
         child.setData(ModAttachments.GENETIC_PROFILE.get(), childProfile);
-        ExpressionEngine.refresh(child, childProfile, false);
+        if (!childProfile.isEmpty()) {
+            ExpressionEngine.refresh(child, childProfile, false);
+        }
+        // Parent abilities triggered by the birth (for example litter_size_plus_one) must run even
+        // when Mendelian sampling happened to leave the child with no inherited genes.
         Map<String, Object> shared = new HashMap<>();
         shared.put("shared", shared);
         if (pa != null && !pa.isEmpty()) {

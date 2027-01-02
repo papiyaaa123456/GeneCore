@@ -8,6 +8,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.genecore.api.MechanicOutcome;
+import com.genecore.api.MechanicPoint;
+import com.genecore.extension.ExtensionHooks;
 import com.genecore.foundation.expression.ExpressionInput;
 import com.genecore.foundation.expression.ExpressionResult;
 
@@ -26,6 +29,16 @@ public final class AppearanceResolver {
         List<PhenotypeDiagnostic> diagnostics = new ArrayList<>();
         String species = safeInput.speciesId();
         SpeciesAppearanceAdapterSpec adapter = AppearanceAdapterRegistry.resolveSpec(species);
+        Map<String, Object> adapterData = new LinkedHashMap<>();
+        adapterData.put("species", species);
+        adapterData.put("adapter", adapter);
+        MechanicOutcome adapterOutcome = ExtensionHooks.mechanic(MechanicPoint.APPEARANCE_ADAPTATION,
+                species, adapterData, adapter);
+        if (adapterOutcome.cancelled()) {
+            adapter = SpeciesAppearanceAdapterSpec.fallback();
+        } else if (adapterOutcome.value() instanceof SpeciesAppearanceAdapterSpec replacedAdapter) {
+            adapter = replacedAdapter;
+        }
         if (!species.isEmpty() && !AppearanceAdapterRegistry.isRegistered(species)) {
             diagnostics.add(new PhenotypeDiagnostic("APPEARANCE_ADAPTER_MISSING", species,
                     "no species appearance adapter registered; using conservative fallback capabilities", species));

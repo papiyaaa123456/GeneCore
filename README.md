@@ -51,7 +51,7 @@ $env:GRADLE_USER_HOME = 'D:\mcdev\gradle-home'
   stage19LogicTest stage21LogicTest stage21SampleTubeLogicTest stage22LogicTest stage22ExampleAddonRun `
   stage22P2LogicTest stage26LogicTest stage27LogicTest stage28LogicTest stage29LogicTest stage30LogicTest `
   stage31LogicTest stage32LogicTest stage33LogicTest stage34LogicTest stage35LogicTest stage37LogicTest `
-  stage38LogicTest stage39LogicTest stage02LogicTest --offline --console=plain
+  stage38LogicTest stage39LogicTest stage02LogicTest stage03LogicTest --offline --console=plain
 
 # GameTest（真实 Minecraft 服务端事件）
 .\gradlew.bat runGameTestServer --offline --console=plain
@@ -60,14 +60,16 @@ $env:GRADLE_USER_HOME = 'D:\mcdev\gradle-home'
 python tools\p2_consolidation_check.py
 ```
 
-产物 JAR 输出到 `build/libs/GeneCore-1.0.1.jar`，用于正式发布/存档替换的版本会归档到 `dist/` 并附交付报告。
+产物 JAR 输出到 `build/libs/GeneCore-1.0.2.jar`，用于正式发布/存档替换的版本会归档到 `dist/` 并附交付报告。
 
-## 版本说明（1.0.1）
+## 版本说明（1.0.2）
 
-- 统一基因能力注册、解析、执行与物种适配：Genotype → GeneRegistry → ExpressionService → PhenotypeResolver → ResolvedPhenotype → AbilityExecutionSystem → AbilityExecutor → AbilityHost。
-- 27 个内置能力全部具备真实执行器（含 `wall_climb`、`water_breathing`、`dim_camouflage`、`growth_rate`、`litter_size_plus_one`、`heat_resistance`、`poison_immunity`、`pheromone_call`、`ore_sense`、`adrenaline_rush`、`emergency_molt`、`echolocation`、`static_discharge`、`intimidate`、`fall_cushion`、`venom_bite`、`hardy`）。
-- 修复荆棘反伤、夜间发光、寒冷适应对鸡/牛/羊的硬编码限制，能力效果与外观 trait 彻底分离。
-- 新增附属能力执行器注册/替换/取消、物种能力适配器与六态诊断 API；保留既有机制替换钩子与 GPL-3.0 开源许可。
+- Stage 03 开放架构：新增统一扩展描述 `ExtensionDescriptor`（来源、版本、目标系统、优先级、依赖、冲突、兼容范围、生命周期、替换策略、元数据）与生命周期注册表 `ExtensionRegistry`。
+- 机制控制模式扩展为 `APPEND / MODIFY / REPLACE / TAKEOVER / CANCEL / DISABLE / WRAP / FALLBACK`，保留旧 `mechanic()/replaceMechanic()` 语义与 `MechanicResult.replace()/cancel()`。
+- 基因定义支持通过正式 API 替换、补丁修改、禁用/启用（同一 `GeneRegistry` 权威数据源，保留来源追踪与回滚）。
+- 遗传规则与 `INHERITANCE_CHANCE / INHERITANCE_RESULT` 接入真实继承路径；突变概率 `MUTATION_CHANCE` 接入 `MutationRiskEngine`；外观适配 `APPEARANCE_ADAPTATION` 接入 `AppearanceResolver`。
+- 新增统一物种适配 `SpeciesAdapterSpec`/`SpeciesAdapterRegistry`，支持多个附属合并能力并接入第三方生物默认遗传档案与成长支持；`BehaviorSpec` 接入服务端节流（1 Hz）调度。
+- 保留 Stage 01/02 的复杂表达条件系统暂缓、运行时器官系统暂缓、替代表达/取消机制替换能力与 GPL-3.0-only 许可证。
 
 ## 许可证
 

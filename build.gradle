@@ -371,3 +371,11 @@ tasks.register('stage02LogicTest', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.genecore.GeneCoreStage02UnifiedAbilityLogicTest'
 }
+
+tasks.register('stage03LogicTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Stage 03 pure-Java checks for the unified open extension kernel: descriptors, lifecycle, all eight control modes, deterministic conflicts, gene override/patch/disable and live inheritance/mutation/appearance wiring.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.genecore.GeneCoreStage03OpenArchitectureLogicTest'
+}

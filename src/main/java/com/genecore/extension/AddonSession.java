@@ -10,11 +10,21 @@ import com.genecore.api.ContentOrigin;
 import com.genecore.api.ContentQuery;
 import com.genecore.api.DataService;
 import com.genecore.api.Diagnostic;
+import com.genecore.api.ExtensionDescriptor;
 import com.genecore.api.ExtensionDataType;
+import com.genecore.api.ExtensionMode;
 import com.genecore.api.ExtensionOverrides;
+import com.genecore.api.ExtensionReplacementPolicy;
 import com.genecore.api.GeneCategorySpec;
 import com.genecore.api.GeneEffectContribution;
+import com.genecore.api.GenePatch;
 import com.genecore.api.GeneSpec;
+import com.genecore.api.MechanicWrapper;
+import com.genecore.foundation.ability.SpeciesAbilityAdapterSpec;
+import com.genecore.foundation.adaptation.SpeciesAdapterRegistry;
+import com.genecore.foundation.extension.ExtensionRegistry;
+import com.genecore.foundation.gene.GeneRegistry;
+import com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec;
 import com.genecore.api.GuideChapterSpec;
 import com.genecore.api.GuidePageSpec;
 import com.genecore.api.InheritanceRuleSpec;
@@ -64,6 +74,13 @@ implements AddonContext {
     final List<StagedTexture> textureOverrides = new ArrayList<StagedTexture>();
     final List<StagedDescription> descriptionOverrides = new ArrayList<StagedDescription>();
     final List<StagedMechanic> mechanicOverrides = new ArrayList<StagedMechanic>();
+    final Map<String, ExtensionDescriptor> extensionDescriptors = new LinkedHashMap<>();
+    final List<StagedControl> mechanicControls = new ArrayList<>();
+    final List<StagedWrapper> mechanicWrappers = new ArrayList<>();
+    final List<StagedGeneReplacement> geneReplacements = new ArrayList<>();
+    final List<StagedGenePatch> genePatches = new ArrayList<>();
+    final List<StagedGeneDisable> geneDisables = new ArrayList<>();
+    final List<StagedSpeciesAdapter> speciesAdapters = new ArrayList<>();
     final Map<String, com.genecore.foundation.phenotype.EffectTypeSpec> effectTypes = new LinkedHashMap<>();
     final Map<String, com.genecore.foundation.phenotype.EffectExecutor> effectExecutors = new LinkedHashMap<>();
     final Map<String, com.genecore.foundation.phenotype.EffectCombiner> effectCombiners = new LinkedHashMap<>();
@@ -144,6 +161,25 @@ implements AddonContext {
             MechanicHook hook) {
     }
 
+    record StagedControl(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
+            MechanicHook hook, MechanicHook fallback) {
+    }
+
+    record StagedWrapper(ExtensionDescriptor descriptor, MechanicPoint point, MechanicWrapper wrapper) {
+    }
+
+    record StagedGeneReplacement(ExtensionDescriptor descriptor, GeneSpec replacement) {
+    }
+
+    record StagedGenePatch(ExtensionDescriptor descriptor, GenePatch patch) {
+    }
+
+    record StagedGeneDisable(ExtensionDescriptor descriptor, String geneId) {
+    }
+
+    record StagedSpeciesAdapter(ExtensionDescriptor descriptor, com.genecore.api.SpeciesAdapterSpec spec) {
+    }
+
     record StagedAbilityBinding(String abilityId, com.genecore.foundation.ability.AbilityExecutionRegistry.BindingKind kind,
             int priority, String executorId, com.genecore.foundation.ability.AbilityExecutor executor, String reason) {
     }
@@ -191,6 +227,10 @@ implements AddonContext {
 
     /** Commits staged overrides after this session passed validation; called by ExtensionPlatform.freeze. */
     void commitOverrides(int order) {
+        if (!this.extensionDescriptors.isEmpty()
+                && !ExtensionRegistry.registerAll(new ArrayList<>(this.extensionDescriptors.values()))) {
+            throw new IllegalStateException("extension descriptor registration failed for " + this.descriptor.id());
+        }
         for (StagedTexture entry : this.textureOverrides) {
             OverrideRegistry.registerTexture(this.descriptor.id(), order, entry.target(), entry.targetKey(),
                     entry.replacementKey(), entry.priority());
@@ -202,6 +242,40 @@ implements AddonContext {
         for (StagedMechanic entry : this.mechanicOverrides) {
             OverrideRegistry.registerMechanic(this.descriptor.id(), order, entry.point(), entry.hookId(),
                     entry.priority(), entry.replacesDefault(), entry.hook());
+        }
+        for (StagedControl entry : this.mechanicControls) {
+            if (!OverrideRegistry.registerControl(entry.descriptor(), order, entry.point(), entry.mode(),
+                    entry.hook(), entry.fallback())) {
+                throw new IllegalStateException("controlled mechanism rejected: " + entry.point().id());
+            }
+        }
+        for (StagedWrapper entry : this.mechanicWrappers) {
+            if (!OverrideRegistry.registerWrapper(entry.descriptor(), order, entry.point(), entry.wrapper())) {
+                throw new IllegalStateException("mechanic wrapper rejected: " + entry.point().id());
+            }
+        }
+        for (StagedGeneReplacement entry : this.geneReplacements) {
+            String id = com.genecore.foundation.gene.GeneDefinition.normalize(entry.replacement().id());
+            if (!GeneRegistry.replaceDefinition(id, ExtensionPlatform.toGeneDefinition(entry.replacement()),
+                    entry.descriptor().ownerModId(), true)) {
+                throw new IllegalStateException("gene replacement rejected: " + entry.replacement().id());
+            }
+        }
+        for (StagedGenePatch entry : this.genePatches) {
+            if (!GeneRegistry.patchDefinition(entry.patch().geneId(), entry.patch(),
+                    entry.descriptor().ownerModId(), true)) {
+                throw new IllegalStateException("gene patch rejected: " + entry.patch().geneId());
+            }
+        }
+        for (StagedGeneDisable entry : this.geneDisables) {
+            if (!GeneRegistry.disableGene(entry.geneId(), entry.descriptor().ownerModId())) {
+                throw new IllegalStateException("gene disable rejected: " + entry.geneId());
+            }
+        }
+        for (StagedSpeciesAdapter entry : this.speciesAdapters) {
+            if (!SpeciesAdapterRegistry.register(entry.descriptor(), entry.spec())) {
+                throw new IllegalStateException("species adapter rejected: " + entry.spec().entityTypeId());
+            }
         }
     }
 
@@ -252,6 +326,165 @@ implements AddonContext {
             }
             AddonSession.this.mechanicOverrides.add(new StagedMechanic(point, hookId.trim(), priority,
                     replacesDefault, hook));
+        }
+
+        private boolean stageDescriptor(ExtensionDescriptor descriptor, String what) {
+            if (descriptor == null) {
+                return AddonSession.this.reject("INVALID_EXTENSION_DESCRIPTOR", what + " requires a descriptor");
+            }
+            if (!ExtensionPlatform.isNamespacedId(descriptor.extensionId())) {
+                return AddonSession.this.reject("INVALID_EXTENSION_ID",
+                        "extension id must be namespace:path: " + descriptor.extensionId());
+            }
+            if (!AddonSession.this.descriptor.id().equals(descriptor.ownerModId())) {
+                return AddonSession.this.reject("EXTENSION_OWNER_MISMATCH",
+                        "ownerModId must match addon id " + AddonSession.this.descriptor.id());
+            }
+            if (!descriptor.extensionId().startsWith(AddonSession.this.descriptor.id() + ":")) {
+                return AddonSession.this.reject("EXTENSION_NAMESPACE_MISMATCH",
+                        "extension id must be inside addon namespace: " + descriptor.extensionId());
+            }
+            ExtensionDescriptor existing = AddonSession.this.extensionDescriptors.get(descriptor.extensionId());
+            if (existing != null && !existing.equals(descriptor)) {
+                return AddonSession.this.reject("DUPLICATE_EXTENSION_ID",
+                        "extension already declared in this addon: " + descriptor.extensionId());
+            }
+            AddonSession.this.extensionDescriptors.put(descriptor.extensionId(), descriptor);
+            return true;
+        }
+
+        private boolean validMode(ExtensionDescriptor descriptor, ExtensionMode mode, MechanicHook hook,
+                MechanicHook fallback) {
+            if (mode == null) {
+                return AddonSession.this.reject("INVALID_EXTENSION_MODE", "extension mode is required");
+            }
+            if (descriptor.replacementPolicy() == ExtensionReplacementPolicy.ADDITIVE_ONLY
+                    && !mode.isAdditiveOnly()) {
+                return AddonSession.this.reject("EXTENSION_POLICY_DENIED",
+                        "ADDITIVE_ONLY extension cannot use mode " + mode.id());
+            }
+            boolean needsHook = mode == ExtensionMode.APPEND || mode == ExtensionMode.MODIFY
+                    || mode == ExtensionMode.REPLACE || mode == ExtensionMode.TAKEOVER
+                    || mode == ExtensionMode.FALLBACK;
+            if (needsHook && hook == null && !(mode == ExtensionMode.FALLBACK && fallback != null)) {
+                return AddonSession.this.reject("INVALID_MECHANIC_OVERRIDE",
+                        "mode " + mode.id() + " requires a hook");
+            }
+            return true;
+        }
+
+        @Override
+        public boolean declare(ExtensionDescriptor descriptor) {
+            if (!AddonSession.this.checkOpen("extension declaration")) {
+                return false;
+            }
+            return this.stageDescriptor(descriptor, "extension declaration");
+        }
+
+        @Override
+        public boolean control(ExtensionDescriptor descriptor, MechanicPoint point, ExtensionMode mode,
+                MechanicHook hook, MechanicHook fallback) {
+            if (!AddonSession.this.checkOpen("typed mechanic control")) {
+                return false;
+            }
+            if (point == null) {
+                return AddonSession.this.reject("INVALID_MECHANIC_OVERRIDE", "mechanic point is required");
+            }
+            if (!this.stageDescriptor(descriptor, "mechanic control")) {
+                return false;
+            }
+            if (!this.validMode(descriptor, mode, hook, fallback)) {
+                return false;
+            }
+            AddonSession.this.mechanicControls.add(new StagedControl(descriptor, point, mode, hook, fallback));
+            return true;
+        }
+
+        @Override
+        public boolean wrap(ExtensionDescriptor descriptor, MechanicPoint point, MechanicWrapper wrapper) {
+            if (!AddonSession.this.checkOpen("mechanic wrapper")) {
+                return false;
+            }
+            if (point == null || wrapper == null) {
+                return AddonSession.this.reject("INVALID_MECHANIC_OVERRIDE",
+                        "mechanic point and wrapper are required");
+            }
+            if (!this.stageDescriptor(descriptor, "mechanic wrapper")) {
+                return false;
+            }
+            if (descriptor.replacementPolicy() == ExtensionReplacementPolicy.ADDITIVE_ONLY
+                    && !ExtensionMode.WRAP.isAdditiveOnly()) {
+                return AddonSession.this.reject("EXTENSION_POLICY_DENIED", "WRAP is not allowed by policy");
+            }
+            AddonSession.this.mechanicWrappers.add(new StagedWrapper(descriptor, point, wrapper));
+            return true;
+        }
+
+        @Override
+        public boolean setEnabled(String extensionId, boolean enabled) {
+            return false;
+        }
+
+        @Override
+        public java.util.List<com.genecore.api.ExtensionStatus> extensionStatuses() {
+            return ExtensionRegistry.all();
+        }
+
+        @Override
+        public boolean replaceGene(ExtensionDescriptor descriptor, GeneSpec replacement) {
+            if (!AddonSession.this.checkOpen("gene replacement")) {
+                return false;
+            }
+            if (replacement == null || replacement.id().isBlank()) {
+                return AddonSession.this.reject("INVALID_GENE_REPLACEMENT", "gene replacement is required");
+            }
+            if (!this.stageDescriptor(descriptor, "gene replacement")) {
+                return false;
+            }
+            if (descriptor.replacementPolicy() == ExtensionReplacementPolicy.ADDITIVE_ONLY) {
+                return AddonSession.this.reject("EXTENSION_POLICY_DENIED",
+                        "ADDITIVE_ONLY extension cannot replace a gene");
+            }
+            AddonSession.this.geneReplacements.add(new StagedGeneReplacement(descriptor, replacement));
+            return true;
+        }
+
+        @Override
+        public boolean patchGene(ExtensionDescriptor descriptor, GenePatch patch) {
+            if (!AddonSession.this.checkOpen("gene patch")) {
+                return false;
+            }
+            if (patch == null || patch.geneId().isBlank()) {
+                return AddonSession.this.reject("INVALID_GENE_PATCH", "gene patch target is required");
+            }
+            if (!this.stageDescriptor(descriptor, "gene patch")) {
+                return false;
+            }
+            if (descriptor.replacementPolicy() == ExtensionReplacementPolicy.ADDITIVE_ONLY) {
+                return AddonSession.this.reject("EXTENSION_POLICY_DENIED",
+                        "ADDITIVE_ONLY extension cannot patch a gene");
+            }
+            AddonSession.this.genePatches.add(new StagedGenePatch(descriptor, patch));
+            return true;
+        }
+
+        @Override
+        public boolean disableGene(ExtensionDescriptor descriptor, String geneId) {
+            if (!AddonSession.this.checkOpen("gene disable")) {
+                return false;
+            }
+            if (geneId == null || geneId.isBlank()) {
+                return AddonSession.this.reject("INVALID_GENE_DISABLE", "gene id is required");
+            }
+            if (!this.stageDescriptor(descriptor, "gene disable")) {
+                return false;
+            }
+            if (descriptor.replacementPolicy() == ExtensionReplacementPolicy.ADDITIVE_ONLY) {
+                return AddonSession.this.reject("EXTENSION_POLICY_DENIED",
+                        "ADDITIVE_ONLY extension cannot disable a gene");
+            }
+            AddonSession.this.geneDisables.add(new StagedGeneDisable(descriptor, geneId));
+            return true;
         }
     }
 
@@ -366,6 +599,64 @@ implements AddonContext {
                     "species ability adapter already registered in this addon: " + entityTypeId);
         }
         this.abilityAdapters.put(entityTypeId, spec);
+        return true;
+    }
+
+    @Override
+    public boolean registerSpeciesAdapter(ExtensionDescriptor descriptor,
+            com.genecore.api.SpeciesAdapterSpec spec) {
+        if (!this.checkOpen("species adapter")) {
+            return false;
+        }
+        if (descriptor == null || spec == null
+                || !ExtensionPlatform.isNamespacedId(spec.entityTypeId())
+                || spec.entityTypeId().equals(com.genecore.foundation.phenotype.SpeciesAppearanceAdapterSpec.FALLBACK_ID)) {
+            return this.reject("INVALID_SPECIES_ADAPTER",
+                    "species adapter requires descriptor and namespaced entity type");
+        }
+        if (!this.descriptor.id().equals(descriptor.ownerModId())
+                || !descriptor.extensionId().startsWith(this.descriptor.id() + ":")
+                || !ExtensionPlatform.isNamespacedId(descriptor.extensionId())) {
+            return this.reject("EXTENSION_OWNER_MISMATCH",
+                    "species adapter descriptor must belong to addon namespace " + this.descriptor.id());
+        }
+        ExtensionDescriptor existing = this.extensionDescriptors.get(descriptor.extensionId());
+        if (existing != null && !existing.equals(descriptor)) {
+            return this.reject("DUPLICATE_EXTENSION_ID",
+                    "extension already declared in this addon: " + descriptor.extensionId());
+        }
+        this.extensionDescriptors.put(descriptor.extensionId(), descriptor);
+        SpeciesAbilityAdapterSpec ability = spec.abilityAdapter();
+        if (ability != null) {
+            if (!spec.entityTypeId().equals(ability.entityTypeId())) {
+                return this.reject("INVALID_SPECIES_ADAPTER",
+                        "ability adapter entity type must match unified adapter: " + spec.entityTypeId());
+            }
+            if (!this.registerSpeciesAbilityAdapter(ability)) {
+                return false;
+            }
+        }
+        SpeciesAppearanceAdapterSpec appearance = spec.appearanceAdapter();
+        if (appearance != null) {
+            if (!spec.entityTypeId().equals(appearance.entityTypeId())) {
+                return this.reject("INVALID_SPECIES_ADAPTER",
+                        "appearance adapter entity type must match unified adapter: " + spec.entityTypeId());
+            }
+            if (!this.registerSpeciesAppearanceAdapter(appearance)) {
+                return false;
+            }
+        }
+        if (spec.species() != null) {
+            com.genecore.api.SpeciesSpec species = spec.species();
+            if (!spec.entityTypeId().equals(species.entityTypeId())) {
+                return this.reject("INVALID_SPECIES_ADAPTER",
+                        "species entityTypeId must match unified adapter: " + spec.entityTypeId());
+            }
+            if (!this.species.containsKey(species.id()) && !this.registerSpecies(species)) {
+                return false;
+            }
+        }
+        this.speciesAdapters.add(new StagedSpeciesAdapter(descriptor, spec));
         return true;
     }
 

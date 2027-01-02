@@ -10,6 +10,11 @@ package com.genecore.api;
  * {@link MechanicResult#cancel()} to disable the core default. {@link ExtensionOverrides#replaceMechanic}
  * registers a hook that owns the point and skips the core default unless it itself passes the
  * decision to lower hooks.</p>
+ *
+ * <p>Stage 03 adds typed controls via {@link ExtensionOverrides#control(ExtensionDescriptor,
+ * MechanicPoint, ExtensionMode, MechanicHook)} supporting APPEND, MODIFY, REPLACE, TAKEOVER,
+ * CANCEL, DISABLE, WRAP and FALLBACK. All points documented here are invoked from the live
+ * game/foundation call chain; points are never declared without a call site.</p>
  */
 public enum MechanicPoint {
     /** Active gene expression decision. Context data: species, stage. Value: ExpressionResult. */
@@ -20,6 +25,12 @@ public enum MechanicPoint {
     GENE_CONFLICT("genecore:gene_conflict"),
     /** Mutation roll resolution. Context data: species, genes, source, roll, pick. Value: MutationRiskEngine.Result. */
     MUTATION_RESULT("genecore:mutation_result"),
+    /** Mutation probability before a roll. Context data: species, source. Value: Double chance (0..1). */
+    MUTATION_CHANCE("genecore:mutation_chance"),
+    /** Offspring inheritance probability for one gene. Context data: species, geneId, mode, bothParents. Value: Double. */
+    INHERITANCE_CHANCE("genecore:inheritance_chance"),
+    /** Full offspring genome result after Mendelian sampling and mutation. Context data: species, source, parentA, parentB. Value: GenomeInheritance.Offspring. */
+    INHERITANCE_RESULT("genecore:inheritance_result"),
     /** Sample extraction outputs. Context data: mode ("extra"/"guaranteed"), species, storedGenes. Value: gene id collection. */
     SAMPLE_EXTRACTION("genecore:sample_extraction"),
     /** Embryo editor prediction. Context data: species, baseGenes, addedGenes. Value: EmbryoEditorPreview.Result. */

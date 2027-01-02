@@ -105,6 +105,15 @@ public interface AddonContext {
         return false;
     }
 
+    /**
+     * Stage 03: unified species adapter registration for vanilla or third-party entities. It
+     * records capability declarations in the unified registry and stages any provided species /
+     * ability / appearance adapters through their existing authoritative registries.
+     */
+    public default boolean registerSpeciesAdapter(ExtensionDescriptor descriptor, SpeciesAdapterSpec spec) {
+        return false;
+    }
+
     /** Registers a new appearance trait with its layers, palette, flags and scaling rule. */
     public default boolean registerAppearanceTrait(com.genecore.foundation.phenotype.AppearanceTraitSpec spec) {
         return false;

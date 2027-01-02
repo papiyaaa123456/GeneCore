@@ -26,6 +26,10 @@ public final class GeneRegistry {
     private static final Map<String, GeneDefinition> CORE_BASELINE = new LinkedHashMap<>();
     /** Stage 22: ids registered by addons; removed again by {@link #resetExtensions()}. */
     private static final Set<String> EXTERNAL_IDS = new LinkedHashSet<>();
+    /** Stage 03: runtime-disabled gene ids (kept in the snapshot, invisible to all lookups). */
+    private static final Set<String> DISABLED_IDS = new LinkedHashSet<>();
+    /** Stage 03: last extension owner that replaced or disabled a gene (diagnostics/source tracking). */
+    private static final Map<String, String> GENE_OWNERS = new LinkedHashMap<>();
     // volatile: bootstrap state is read by worker/server threads without taking the registry lock
     private static volatile Runnable bootstrapper;
     private static volatile boolean bootstrapping;
@@ -113,6 +117,157 @@ public final class GeneRegistry {
     }
 
     /**
+     * Stage 03: replaces an existing gene definition in place. Core genes are protected unless
+     * the caller passes {@code allowCore=true} (reserved for validated extension descriptors).
+     * Returns false for unknown ids, core protection violations, writes while frozen, or a
+     * definition whose id does not match {@code geneId}.
+     */
+    public static synchronized boolean replaceDefinition(String geneId, GeneDefinition definition,
+            String owner, boolean allowCore) {
+        ensureBootstrapped();
+        if (frozen || definition == null) {
+            return false;
+        }
+        String normalized = normalize(geneId);
+        if (normalized.isEmpty() || !DEFINITIONS.containsKey(normalized)
+                || !definition.id().equals(normalized)) {
+            return false;
+        }
+        if (CORE_BASELINE.containsKey(normalized) && !allowCore) {
+            return false;
+        }
+        if (owner == null || owner.isBlank() || owner.equals("genecore") || owner.equals("minecraft")) {
+            return false;
+        }
+        DEFINITIONS.put(normalized, definition);
+        GENE_OWNERS.put(normalized, owner);
+        touch();
+        return true;
+    }
+
+    /**
+     * Stage 03: declarative patch of an existing definition. Returns false when the target is
+     * missing, frozen, protected, or when the patch would create a conflict with a missing gene or
+     * empty id. The updated definition is written to the same authoritative registry entry.
+     */
+    public static synchronized boolean patchDefinition(String geneId,
+            com.genecore.api.GenePatch patch, String owner, boolean allowCore) {
+        ensureBootstrapped();
+        if (frozen || patch == null) {
+            return false;
+        }
+        String normalized = normalize(geneId);
+        GeneDefinition old = DEFINITIONS.get(normalized);
+        if (old == null || !old.id().equals(normalized)) {
+            return false;
+        }
+        if (CORE_BASELINE.containsKey(normalized) && !allowCore) {
+            return false;
+        }
+        if (owner == null || owner.isBlank() || owner.equals("genecore") || owner.equals("minecraft")) {
+            return false;
+        }
+        GeneCategory category = patch.category() == null ? old.category()
+                : GeneCategory.fromLegacyName(patch.category());
+        String source = patch.sourceSpecies() == null ? old.sourceSpecies() : patch.sourceSpecies();
+        Set<String> compatible = new LinkedHashSet<>(old.compatibleSpecies());
+        if (!patch.removeCompatibleSpecies().isEmpty()) {
+            compatible.removeAll(patch.removeCompatibleSpecies());
+        }
+        compatible.addAll(patch.addCompatibleSpecies());
+        Set<String> conflicts = new LinkedHashSet<>(old.conflicts());
+        if (!patch.removeConflicts().isEmpty()) {
+            conflicts.removeAll(patch.removeConflicts());
+        }
+        for (String conflict : patch.addConflicts()) {
+            if (conflict == null || conflict.isBlank()) {
+                continue;
+            }
+            String normalizedConflict = normalize(conflict);
+            if (!normalizedConflict.equals(normalized) && DEFINITIONS.containsKey(normalizedConflict)) {
+                conflicts.add(normalizedConflict);
+            }
+        }
+        boolean mutationOnly = old.mutationOnly();
+        if (patch.mutationOnly() != null) {
+            mutationOnly = Boolean.parseBoolean(patch.mutationOnly());
+        }
+        int bandSize = patch.bandSize() == null ? old.bandSize() : patch.bandSize();
+        int bandColor = patch.bandColor() == null ? old.bandColor() : patch.bandColor();
+        GeneMetadata metadata = old.metadata();
+        List<GeneEffect> effects = new ArrayList<>(metadata.effects());
+        for (com.genecore.api.GeneSpec.EffectSpec effect : patch.addEffects()) {
+            effects.add(GeneEffect.of(effect.kind(), effect.target(), effect.amount(), effect.note()));
+        }
+        List<String> traits = new ArrayList<>(metadata.appearanceTraits());
+        if (!patch.removeAppearanceTraits().isEmpty()) {
+            traits.removeAll(patch.removeAppearanceTraits());
+        }
+        for (String trait : patch.addAppearanceTraits()) {
+            if (trait != null && !trait.isBlank() && !traits.contains(trait)) {
+                traits.add(trait);
+            }
+        }
+        List<com.genecore.foundation.core.ProductionCapability> production =
+                new ArrayList<>(metadata.production());
+        for (com.genecore.api.GeneSpec.ProductionSpec spec : patch.addProduction()) {
+            production.add(new com.genecore.foundation.core.ProductionCapability(spec.id(), normalized,
+                    spec.proteinId(), spec.outputItemId(), spec.outputCount(), spec.cycleTicks(),
+                    spec.nutrientCost(), spec.environmentRequirementId()));
+        }
+        GeneMetadata updated = new GeneMetadata(metadata.mutationCandidate(), effects, traits, production,
+                metadata.environment());
+        GeneDefinition replacement = new GeneDefinition(normalized, source, category, compatible, conflicts,
+                bandSize, bandColor, mutationOnly, updated);
+        DEFINITIONS.put(normalized, replacement);
+        GENE_OWNERS.put(normalized, owner);
+        touch();
+        return true;
+    }
+
+    /** Stage 03: hides a gene from lookups/expression/mutation without deleting its definition. */
+    public static synchronized boolean disableGene(String geneId, String owner) {
+        ensureBootstrapped();
+        if (frozen || owner == null || owner.isBlank() || owner.equals("genecore")
+                || owner.equals("minecraft")) {
+            return false;
+        }
+        String normalized = normalize(geneId);
+        if (normalized.isEmpty() || !DEFINITIONS.containsKey(normalized)) {
+            return false;
+        }
+        if (!DISABLED_IDS.add(normalized)) {
+            return false;
+        }
+        GENE_OWNERS.put(normalized, owner);
+        touch();
+        return true;
+    }
+
+    public static synchronized boolean enableGene(String geneId) {
+        ensureBootstrapped();
+        if (frozen) {
+            return false;
+        }
+        String normalized = normalize(geneId);
+        return DISABLED_IDS.remove(normalized);
+    }
+
+    public static synchronized boolean isDisabled(String geneId) {
+        return DISABLED_IDS.contains(normalize(geneId));
+    }
+
+    public static synchronized String ownerOf(String geneId) {
+        return GENE_OWNERS.get(normalize(geneId));
+    }
+
+    /** True when an external extension may replace/patch/disable this gene under allowCore. */
+    public static synchronized boolean isCoreGene(String geneId) {
+        ensureBootstrapped();
+        return CORE_BASELINE.containsKey(normalize(geneId));
+    }
+
+    /**
      * Stage 22: appends extension effects to an existing gene. Core effects are always preserved and
      * no existing effect is removed; addon contributions combine additively. Returns false when
      * frozen or the gene does not exist.
@@ -155,12 +310,12 @@ public final class GeneRegistry {
         ExpressionCache.shared().clear();
     }
 
-    /** Immutable snapshot of core (non-addon) gene definitions keyed by id. */
+    /** Immutable snapshot of core (non-addon) active gene definitions keyed by id. */
     public static synchronized Map<String, GeneDefinition> coreSnapshot() {
         ensureBootstrapped();
         Map<String, GeneDefinition> snapshot = new LinkedHashMap<>();
         for (Map.Entry<String, GeneDefinition> entry : DEFINITIONS.entrySet()) {
-            if (!EXTERNAL_IDS.contains(entry.getKey())) {
+            if (!EXTERNAL_IDS.contains(entry.getKey()) && !DISABLED_IDS.contains(entry.getKey())) {
                 snapshot.put(entry.getKey(), entry.getValue());
             }
         }
@@ -196,22 +351,27 @@ public final class GeneRegistry {
             DEFINITIONS.put(entry.getKey(), entry.getValue());
         }
         EXTERNAL_IDS.clear();
+        DISABLED_IDS.clear();
+        GENE_OWNERS.clear();
         frozen = false;
         touch();
     }
 
     /** Atomic distinct snapshot of the full registry state used to roll back a failed addon commit. */
     public record Snapshot(Map<String, GeneDefinition> definitions, Set<String> externalIds,
-            long version, boolean frozen) {
+            Set<String> disabledIds, Map<String, String> owners, long version, boolean frozen) {
         public Snapshot {
             definitions = Collections.unmodifiableMap(new LinkedHashMap<>(definitions));
             externalIds = Collections.unmodifiableSet(new LinkedHashSet<>(externalIds));
+            disabledIds = Collections.unmodifiableSet(new LinkedHashSet<>(disabledIds));
+            owners = Collections.unmodifiableMap(new LinkedHashMap<>(owners));
         }
     }
 
     public static synchronized Snapshot snapshotState() {
         ensureBootstrapped();
-        return new Snapshot(new LinkedHashMap<>(DEFINITIONS), new LinkedHashSet<>(EXTERNAL_IDS), version, frozen);
+        return new Snapshot(new LinkedHashMap<>(DEFINITIONS), new LinkedHashSet<>(EXTERNAL_IDS),
+                new LinkedHashSet<>(DISABLED_IDS), new LinkedHashMap<>(GENE_OWNERS), version, frozen);
     }
 
     public static synchronized void restoreState(Snapshot snapshot) {
@@ -222,6 +382,10 @@ public final class GeneRegistry {
         DEFINITIONS.putAll(snapshot.definitions());
         EXTERNAL_IDS.clear();
         EXTERNAL_IDS.addAll(snapshot.externalIds());
+        DISABLED_IDS.clear();
+        DISABLED_IDS.addAll(snapshot.disabledIds());
+        GENE_OWNERS.clear();
+        GENE_OWNERS.putAll(snapshot.owners());
         version = snapshot.version();
         frozen = snapshot.frozen();
         ExpressionCache.shared().clear();
@@ -234,7 +398,13 @@ public final class GeneRegistry {
 
     public static synchronized int size() {
         ensureBootstrapped();
-        return DEFINITIONS.size();
+        int count = 0;
+        for (String id : DEFINITIONS.keySet()) {
+            if (!DISABLED_IDS.contains(id)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public static synchronized GeneDefinition get(String id) {
@@ -242,7 +412,11 @@ public final class GeneRegistry {
         if (id == null) {
             return null;
         }
-        return DEFINITIONS.get(normalize(id));
+        String normalized = normalize(id);
+        if (DISABLED_IDS.contains(normalized)) {
+            return null;
+        }
+        return DEFINITIONS.get(normalized);
     }
 
     public static boolean exists(String id) {
@@ -259,17 +433,32 @@ public final class GeneRegistry {
 
     public static synchronized Collection<GeneDefinition> all() {
         ensureBootstrapped();
-        return Collections.unmodifiableList(new ArrayList<>(DEFINITIONS.values()));
+        ArrayList<GeneDefinition> result = new ArrayList<>();
+        for (Map.Entry<String, GeneDefinition> entry : DEFINITIONS.entrySet()) {
+            if (!DISABLED_IDS.contains(entry.getKey())) {
+                result.add(entry.getValue());
+            }
+        }
+        return Collections.unmodifiableList(result);
     }
 
     public static synchronized List<String> ids() {
         ensureBootstrapped();
-        return List.copyOf(DEFINITIONS.keySet());
+        ArrayList<String> result = new ArrayList<>();
+        for (String id : DEFINITIONS.keySet()) {
+            if (!DISABLED_IDS.contains(id)) {
+                result.add(id);
+            }
+        }
+        return List.copyOf(result);
     }
 
     public static synchronized int indexOf(String id) {
         ensureBootstrapped();
         String path = normalize(id);
+        if (DISABLED_IDS.contains(path)) {
+            return Integer.MAX_VALUE;
+        }
         int i = 0;
         for (String key : DEFINITIONS.keySet()) {
             if (key.equals(path)) {
@@ -284,9 +473,9 @@ public final class GeneRegistry {
     public static synchronized List<GeneDefinition> mutations() {
         ensureBootstrapped();
         List<GeneDefinition> result = new ArrayList<>();
-        for (GeneDefinition definition : DEFINITIONS.values()) {
-            if (definition.mutationOnly()) {
-                result.add(definition);
+        for (Map.Entry<String, GeneDefinition> entry : DEFINITIONS.entrySet()) {
+            if (!DISABLED_IDS.contains(entry.getKey()) && entry.getValue().mutationOnly()) {
+                result.add(entry.getValue());
             }
         }
         return Collections.unmodifiableList(result);
@@ -296,9 +485,9 @@ public final class GeneRegistry {
     public static synchronized List<GeneDefinition> mutationPool() {
         ensureBootstrapped();
         List<GeneDefinition> result = new ArrayList<>();
-        for (GeneDefinition definition : DEFINITIONS.values()) {
-            if (definition.mutationCandidate()) {
-                result.add(definition);
+        for (Map.Entry<String, GeneDefinition> entry : DEFINITIONS.entrySet()) {
+            if (!DISABLED_IDS.contains(entry.getKey()) && entry.getValue().mutationCandidate()) {
+                result.add(entry.getValue());
             }
         }
         return Collections.unmodifiableList(result);
@@ -308,8 +497,10 @@ public final class GeneRegistry {
     public static synchronized List<GeneDefinition> naturalGenesOf(String speciesId) {
         ensureBootstrapped();
         List<GeneDefinition> result = new ArrayList<>();
-        for (GeneDefinition definition : DEFINITIONS.values()) {
-            if (!definition.mutationOnly() && definition.sourceSpecies().equals(speciesId)) {
+        for (Map.Entry<String, GeneDefinition> entry : DEFINITIONS.entrySet()) {
+            GeneDefinition definition = entry.getValue();
+            if (!DISABLED_IDS.contains(entry.getKey()) && !definition.mutationOnly()
+                    && definition.sourceSpecies().equals(speciesId)) {
                 result.add(definition);
             }
         }
@@ -320,9 +511,9 @@ public final class GeneRegistry {
     public static synchronized List<GeneDefinition> compatibleWith(String speciesId) {
         ensureBootstrapped();
         List<GeneDefinition> result = new ArrayList<>();
-        for (GeneDefinition definition : DEFINITIONS.values()) {
-            if (definition.isCompatibleWith(speciesId)) {
-                result.add(definition);
+        for (Map.Entry<String, GeneDefinition> entry : DEFINITIONS.entrySet()) {
+            if (!DISABLED_IDS.contains(entry.getKey()) && entry.getValue().isCompatibleWith(speciesId)) {
+                result.add(entry.getValue());
             }
         }
         return Collections.unmodifiableList(result);
@@ -331,9 +522,9 @@ public final class GeneRegistry {
     public static synchronized List<GeneDefinition> byCategory(GeneCategory category) {
         ensureBootstrapped();
         List<GeneDefinition> result = new ArrayList<>();
-        for (GeneDefinition definition : DEFINITIONS.values()) {
-            if (definition.category() == category) {
-                result.add(definition);
+        for (Map.Entry<String, GeneDefinition> entry : DEFINITIONS.entrySet()) {
+            if (!DISABLED_IDS.contains(entry.getKey()) && entry.getValue().category() == category) {
+                result.add(entry.getValue());
             }
         }
         return Collections.unmodifiableList(result);

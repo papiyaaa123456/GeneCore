@@ -1,11 +1,16 @@
 package com.genecore.entities;
 
+import com.genecore.extension.ExtensionPlatform;
+import com.genecore.foundation.adaptation.SpeciesAdapterRegistry;
 import com.genecore.foundation.runtime.AnimalDataService;
 import com.genecore.genecore.Gene;
 import com.genecore.genecore.GeneCatalog;
 import com.genecore.genecore.GeneticProfile;
 import com.genecore.registry.ModAttachments;
 
+import java.util.List;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
 
 /** Writes species-default natural genes onto wild native species when they first enter a level. */
@@ -35,6 +40,18 @@ public final class OriginalSpeciesData {
         if (entity instanceof LumenWeaverEntity) {
             return GeneCatalog.SPECIES_LUMEN_WEAVER;
         }
+        if (entity == null || entity.getType() == null) {
+            return null;
+        }
+        ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        if (key == null) {
+            return null;
+        }
+        String entityTypeId = key.toString();
+        if (SpeciesAdapterRegistry.isSupported(entityTypeId)
+                || ExtensionPlatform.getInstance().speciesSpecForEntity(entityTypeId).isPresent()) {
+            return entityTypeId;
+        }
         return null;
     }
 
@@ -49,8 +66,27 @@ public final class OriginalSpeciesData {
             return;
         }
         GeneticProfile profile = new GeneticProfile();
-        for (Gene gene : GeneCatalog.naturalGenesOf(species)) {
-            profile.addGene(gene.id(), species);
+        List<String> defaultGenes = null;
+        SpeciesAdapterRegistry.Resolved resolved = SpeciesAdapterRegistry.resolve(species);
+        if (resolved != null && resolved.species() != null) {
+            defaultGenes = List.copyOf(resolved.species().defaultGenes());
+        } else {
+            var speciesSpec = ExtensionPlatform.getInstance().speciesSpecForEntity(species);
+            if (speciesSpec.isPresent()) {
+                defaultGenes = List.copyOf(speciesSpec.get().defaultGenes());
+            }
+        }
+        if (defaultGenes != null) {
+            for (String geneId : defaultGenes) {
+                Gene gene = GeneCatalog.get(geneId);
+                if (gene != null) {
+                    profile.addGene(gene.id(), species);
+                }
+            }
+        } else {
+            for (Gene gene : GeneCatalog.naturalGenesOf(species)) {
+                profile.addGene(gene.id(), species);
+            }
         }
         if (profile.isEmpty()) {
             return;
